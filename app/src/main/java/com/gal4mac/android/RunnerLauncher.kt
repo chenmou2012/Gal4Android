@@ -84,7 +84,7 @@ object RunnerLauncher {
             RunnerKind.NATIVE_INTERPRETER, RunnerKind.WINE -> {
                 if (runner == RunnerResolver.RUNTIME) {
                     val execPath = RuntimeProfile.execPath(game)
-                        ?: return LaunchResult.Unsupported("没有找到游戏主程序，或游戏不在内部存储里")
+                        ?: return LaunchResult.Unsupported("找不到这个游戏的启动程序。如果游戏放在 SD 卡上，请先把它移到手机存储里")
                     context.startActivity(runtimeIntent(context, game, execPath))
                     return LaunchResult.Started
                 }
@@ -92,7 +92,7 @@ object RunnerLauncher {
                     ?: return LaunchResult.NotInstalled(runner)
                 if (runner == RunnerResolver.WINLATOR) {
                     val path = StoragePaths.toFilePath(game.location)
-                        ?: return LaunchResult.Unsupported("Winlator 只能访问内部存储里的游戏，不支持 SD 卡等其他位置")
+                        ?: return LaunchResult.Unsupported("游戏需要放在手机存储里才能运行，暂不支持 SD 卡")
                     context.startActivity(winlatorIntent(game.winlatorContainerId, path))
                 } else {
                     // 其他运行器没有公开的“打开指定目录”接口，只负责拉起它们。

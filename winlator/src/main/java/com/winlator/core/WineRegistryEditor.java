@@ -78,7 +78,20 @@ public class WineRegistryEditor implements Closeable {
     }
 
     private static String escape(String str) {
-        return str.replace("\\", "\\\\").replace("\"", "\\\"");
+        str = str.replace("\\", "\\\\").replace("\"", "\\\"");
+        // Gal4Android：和 Wine 自己写注册表时一样，把非 ASCII 字符写成 \xXXXX，
+        // 这样文件里只有 ASCII，native 层按字节算出的偏移和 Java 按字符读写的位置才一致。
+        StringBuilder result = null;
+        for (int i = 0; i < str.length(); i++) {
+            char c = str.charAt(i);
+            if (c < 0x80) {
+                if (result != null) result.append(c);
+                continue;
+            }
+            if (result == null) result = new StringBuilder(str.substring(0, i));
+            result.append(String.format(Locale.ENGLISH, "\\x%04x", (int)c));
+        }
+        return result != null ? result.toString() : str;
     }
 
     private static String unescape(String str) {
@@ -158,6 +171,24 @@ public class WineRegistryEditor implements Closeable {
             escapedItems[i] = new String[]{items[i][0], items[i][1] != null ? "\""+escape(items[i][1])+"\"" : "\"\""};
         }
         setRawValues(key, escapedItems);
+    }
+
+    /** Gal4Android：读取 REG_MULTI_SZ（str(7)）值，不存在或类型不对时返回 null。 */
+    public String[] getMultiStringValue(String key, String name) {
+        String value = getRawValue(key, name);
+        if (value == null || !value.startsWith("str(7):\"") || !value.endsWith("\"")) return null;
+        ArrayList<String> items = new ArrayList<>();
+        for (String item : value.substring(8, value.length() - 1).split("\\\\0")) {
+            if (!item.isEmpty()) items.add(item);
+        }
+        return items.toArray(new String[0]);
+    }
+
+    /** Gal4Android：写入 REG_MULTI_SZ（str(7)）值。 */
+    public void setMultiStringValue(String key, String name, String... values) {
+        StringBuilder data = new StringBuilder("str(7):\"");
+        for (String value : values) data.append(escape(value)).append("\\0");
+        setRawValue(key, name, data.append("\"").toString());
     }
 
     public Integer getDwordValue(String key, String name) {

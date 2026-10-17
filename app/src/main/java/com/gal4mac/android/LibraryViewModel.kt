@@ -8,12 +8,13 @@ import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gal4mac.core.EngineDetector
+import com.gal4mac.core.EngineType
+import com.gal4mac.core.FileTree
 import com.gal4mac.core.Game
 import com.gal4mac.core.LibraryStore
 import com.gal4mac.core.LocalFileTree
 import com.gal4mac.core.Runner
 import com.gal4mac.core.RunnerDownloader
-import com.gal4mac.core.RunnerResolver
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         syncReceivedGames()
+        detectMissingCovers()
         viewModelScope.launch {
             ReceiveHub.finished.collect { folder ->
                 syncReceivedGames()
@@ -64,10 +66,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             RunnerInstaller.events.collect { event ->
                 _runnerSetup.value = null
                 _messages.value = when (event) {
-                    is InstallEvent.Succeeded -> {
-                        val name = RunnerResolver.byId(event.runnerId)?.displayName
-                        "已安装 $name，可以启动游戏了"
-                    }
+                    is InstallEvent.Succeeded -> "安装完成，可以开始玩了"
                     is InstallEvent.Failed -> event.message
                 }
             }
@@ -86,19 +85,35 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     val tree = LocalFileTree(dir)
                     val engine = detector.detect(tree)
                     store.upsert(Game(name = dir.name, location = dir.absolutePath, engine = engine, executable = detector.findExecutable(tree, engine)))
+                        .also { detectCover(it, tree) }
                 }
             if (added.isNotEmpty()) refresh()
         }
     }
 
+    /** 封面检测失败不影响其他流程。在 IO 线程调用。 */
+    private fun detectCover(game: Game, tree: FileTree) {
+        runCatching { Covers.detect(getApplication(), game, tree) }
+    }
+
+    /** 给还没有封面的老游戏在后台找一次封面。 */
+    private fun detectMissingCovers() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            store.games
+                .filter { !Covers.file(app, it).exists() }
+                .forEach { game -> runCatching { detectCover(game, GameFiles.open(app, game.location)) } }
+        }
+    }
+
     fun importTree(treeUri: Uri) {
         val app = getApplication<Application>()
-        // 持久化读权限，否则重启 App 后就无法再访问这个目录。
-        app.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
         viewModelScope.launch {
             _importing.value = true
             try {
+                // 持久化读权限，否则重启 App 后就无法再访问这个目录。
+                app.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 val game = withContext(Dispatchers.IO) {
                     val tree = DocumentTree.fromTreeUri(app.contentResolver, treeUri)
                     val engine = detector.detect(tree)
@@ -109,12 +124,18 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                             engine = engine,
                             executable = detector.findExecutable(tree, engine),
                         ),
-                    )
+                    ).also { detectCover(it, tree) }
                 }
                 refresh()
-                _messages.value = "已添加《${game.name}》：${game.engine.displayName}"
+                _messages.value = if (game.engine == EngineType.UNKNOWN) {
+                    "已添加《${game.name}》，但暂时还不支持这个游戏"
+                } else {
+                    "已添加《${game.name}》"
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _messages.value = "导入失败：${e.message}"
+                _messages.value = "添加失败，请换一个文件夹试试"
             } finally {
                 _importing.value = false
             }
@@ -130,16 +151,16 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             is LaunchResult.NotInstalled -> {
                 val download = result.runner.download
                 _messages.value = when {
-                    download == null -> "未安装 ${result.runner.displayName}，请先自行安装"
+                    download == null -> "需要先安装 ${result.runner.displayName} 才能玩"
                     !download.isInstallable(Build.VERSION.SDK_INT) ->
-                        "${result.runner.displayName} ${download.version} 太旧，Android 14 及以上无法安装，请换用其他运行器"
+                        "${result.runner.displayName} 版本太老，装不到这台设备上，请换回「内置运行环境」试试"
                     else -> {
                         _runnerSetup.value = RunnerSetup.Confirm(result.runner)
                         null
                     }
                 }
             }
-            LaunchResult.NoRunner -> _messages.value = "未识别的引擎，暂无可用的运行器"
+            LaunchResult.NoRunner -> _messages.value = "暂时还不支持这个游戏"
             is LaunchResult.Unsupported -> _messages.value = result.message
         }
         if (result == LaunchResult.Started || result is LaunchResult.OpenedExternal) {
@@ -172,7 +193,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 _runnerSetup.value = null
-                _messages.value = "${runner.displayName} 安装失败：${e.message}"
+                _messages.value = "${runner.displayName} 下载没有完成，请检查网络后再试"
             }
         }
     }
@@ -191,7 +212,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
         store.update(gameId) { it.copy(playSeconds = it.playSeconds + playSeconds) }
         refresh()
-        _messages.value = "本次游玩 ${formatDuration(playSeconds)}"
+        if (playSeconds > 0) _messages.value = "这次玩了 ${formatDuration(playSeconds)}"
     }
 
     fun setWinlatorContainer(game: Game, containerId: Int) {
@@ -204,8 +225,26 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         refresh()
     }
 
+    fun rename(game: Game, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed == game.name) return
+        store.update(game.id) { it.copy(name = trimmed) }
+        refresh()
+    }
+
+    /** 用户从相册选的封面。 */
+    fun setCover(game: Game, uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { runCatching { Covers.import(app, game, uri) }.getOrDefault(false) }
+            _messages.value = if (ok) "封面已更换" else "这张图片无法使用"
+        }
+    }
+
     fun remove(game: Game) {
         store.remove(game.id)
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) { runCatching { Covers.remove(app, game) } }
         if (game.location.startsWith("content://")) {
             runCatching {
                 getApplication<Application>().contentResolver.releasePersistableUriPermission(

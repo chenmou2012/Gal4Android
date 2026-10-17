@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Gal4Android" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Gal4Android" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- 与 Compose 主题的背景色一致，避免启动时闪白。 -->
+        <item name="android:windowBackground">@color/gal4_window_background</item>
+    </style>
 
     <style name="Theme.Gal4Android.Fullscreen" parent="android:Theme.Material.NoActionBar.Fullscreen">
         <item name="android:windowBackground">@android:color/black</item>

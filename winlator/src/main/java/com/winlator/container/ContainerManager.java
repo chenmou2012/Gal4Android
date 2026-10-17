@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.Handler;
 
 import com.winlator.R;
+import com.winlator.core.CJKFonts;
 import com.winlator.core.Callback;
 import com.winlator.core.FileUtils;
 import com.winlator.core.TarCompressorUtils;
@@ -114,6 +115,7 @@ public class ContainerManager {
                 FileUtils.delete(containerDir);
                 return null;
             }
+            CJKFonts.install(context, containerDir);
 
             container.saveData();
             maxContainerId++;

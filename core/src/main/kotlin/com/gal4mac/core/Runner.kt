@@ -51,14 +51,14 @@ object RunnerResolver {
         displayName = "内置 WebView",
         kind = RunnerKind.BUILT_IN_WEBVIEW,
         packageName = null,
-        hint = "直接在本 App 内运行 TyranoScript 的 HTML5 资源。",
+        hint = "正在打开游戏…",
     )
     val KIRIKIROID2 = Runner(
         id = "kirikiroid2",
         displayName = "Kirikiroid2",
         kind = RunnerKind.NATIVE_INTERPRETER,
         packageName = "org.tvp.kirikiri2_free_10309",
-        hint = "在 Kirikiroid2 中打开游戏目录。封包加密或依赖 Windows 插件 (dll) 的游戏可能无法运行。",
+        hint = "已打开 Kirikiroid2，请在里面选择这个游戏的文件夹。少数游戏可能打不开，可以换回内置运行环境试试。",
         download = RunnerDownload(
             version = "1.3.9",
             url = "https://github.com/zeas2/Kirikiroid2/releases/download/1.3.9/Kirikiroid2_1.3.9.apk",
@@ -74,21 +74,21 @@ object RunnerResolver {
         displayName = "JoiPlay",
         kind = RunnerKind.NATIVE_INTERPRETER,
         packageName = "cyou.joiplay.joiplay",
-        hint = "需要同时安装 JoiPlay 的 Ren'Py 插件，然后在 JoiPlay 中添加游戏目录。",
+        hint = "已打开 JoiPlay，请在里面添加这个游戏的文件夹（还需要装好 JoiPlay 的 Ren'Py 插件）。",
     )
     val ONSCRIPTER = Runner(
         id = "onscripter",
         displayName = "ONScripter",
         kind = RunnerKind.NATIVE_INTERPRETER,
         packageName = "com.onscripter.plus",
-        hint = "在 ONScripter 中选择游戏目录。",
+        hint = "已打开 ONScripter，请在里面选择这个游戏的文件夹。",
     )
     val WINLATOR = Runner(
         id = "winlator",
         displayName = "Winlator",
         kind = RunnerKind.WINE,
         packageName = "com.winlator",
-        hint = "已在 Winlator 中打开游戏目录，点主程序即可运行。",
+        hint = "已在 Winlator 里打开游戏文件夹，点一下游戏程序就能开始玩。",
         download = RunnerDownload(
             version = "11.2",
             url = "https://github.com/brunodev85/winlator/releases/download/v11.2.0/Winlator_11.2.apk",

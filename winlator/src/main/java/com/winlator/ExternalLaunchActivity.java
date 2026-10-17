@@ -6,16 +6,21 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.widget.Toast;
 
 import com.winlator.container.Container;
 import com.winlator.container.ContainerManager;
+import com.winlator.core.CJKFonts;
 import com.winlator.xenvironment.RootFS;
 import com.winlator.xenvironment.RootFSInstaller;
 
 import org.json.JSONException;
 import org.json.JSONObject;
+
+import java.util.concurrent.Executors;
 
 /**
  * Gal4Android：供 Gal4Android 直接启动游戏的入口。
@@ -89,7 +94,8 @@ public class ExternalLaunchActivity extends Activity {
         ContainerManager manager = new ContainerManager(this);
         for (Container container : manager.getContainers()) {
             if (containerName.equals(container.getName())) {
-                launch(container);
+                if (CJKFonts.isInstalled(container.getRootDir())) launch(container);
+                else installFontsAndLaunch(container);
                 return;
             }
         }
@@ -108,6 +114,15 @@ public class ExternalLaunchActivity extends Activity {
         manager.createContainerAsync(data, (container) -> {
             if (container != null) launch(container);
             else fail("创建容器失败");
+        });
+    }
+
+    /** 在加入内置中日文字体之前创建的容器，启动前补装。 */
+    private void installFontsAndLaunch(Container container) {
+        Handler handler = new Handler(Looper.getMainLooper());
+        Executors.newSingleThreadExecutor().execute(() -> {
+            CJKFonts.install(this, container.getRootDir());
+            handler.post(() -> launch(container));
         });
     }
 

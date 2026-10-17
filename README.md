@@ -23,6 +23,10 @@ Gal4Mac 的 Android 移植原型：一个 galgame 库管理和启动器。内置
 - **独立的 `:wine` 进程和任务栈。** Winlator 靠结束进程来清理 Wine 环境，放在单独进程里不会影响启动器界面和局域网接收服务。
 - 入口 `ExternalLaunchActivity`：按容器名找到或创建游戏专属容器（配置见 `core/.../RuntimeProfile.kt`），直接运行 exe；
   游戏退出时通过 PendingIntent 回调游玩时长。
+- **内置中日文字体。** Winlator 的 rootfs 和容器模板里没有 CJK 字体。`winlator/src/main/assets/fonts/` 里放了
+  Noto Sans SC 的子集（SIL OFL 1.1，约 5 MB，覆盖 CJK 基本区、假名、全角字符和常用符号），创建容器时由 `core/CJKFonts.java`
+  复制到 `C:\windows\Fonts`，并在注册表里把它挂到 Tahoma 等界面字体的 FontLink 后面、把 MS Gothic / SimSun / 微软雅黑等
+  常用字体名替换成它。在这之前创建的容器会在下次从 Gal4Android 启动时补装。
 - 库模块的 R 常量不是 final，原来 `switch (R.id.xxx)` 的写法改成了 if/else。
 - 启动器右上角的 “Wine” 打开 Winlator 原本的界面，用于首次初始化、管理容器和调整操控设置。
 
@@ -69,6 +73,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ## 原型的限制
 
 - 外部运行器（Kirikiroid2、JoiPlay、Winlator）没有公开的“打开指定目录”接口，目前只负责拉起对应 App，用户需要在其中再选一次游戏目录。
-- 内置 Wine 只能运行内部存储里的游戏（需要真实路径）。Wine 默认没有中日文字体，游戏窗口的标题栏和菜单会显示成方块。
+- 内置 Wine 只能运行内部存储里的游戏（需要真实路径）。
+- 内置 Wine 只带一款简体中文字形的黑体（Noto Sans SC），日文汉字按中文字形显示，指定明朝体/宋体的游戏也会显示成黑体；
+  CJK 扩展区的生僻字仍会显示成方块。Wine 的区域仍是 en_US，不做转区，依赖系统代码页的非 Unicode 日文游戏可能乱码。
 - TyranoScript 只支持未打包的版本（根目录、`resources/app/` 或 `www/` 下有 `index.html`），暂不支持 `package.nw` 和 asar 封包。
 - 还没有压缩包导入、存档管理和 Steam 元数据。

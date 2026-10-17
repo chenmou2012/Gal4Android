@@ -25,6 +25,8 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
     public static final byte MAX_TAP_TRAVEL_DISTANCE = 10;
     public static final short MAX_TAP_MILLISECONDS = 200;
     public static final float CURSOR_ACCELERATION = 1.5f;
+    /** Gal4Android：触屏模式下按住多久算长按（右键）。 */
+    private static final short LONG_PRESS_MILLISECONDS = 500;
     public static final byte CURSOR_ACCELERATION_THRESHOLD = 6;
     private final Finger[] fingers = new Finger[MAX_FINGERS];
     private byte numFingers = 0;
@@ -40,6 +42,11 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
     private final XServer xServer;
     private Runnable fourFingersTapCallback;
     private final float[] xform = XForm.getInstance();
+    // Gal4Android 触屏模式（moveCursorToTouchpoint）的单指手势状态：
+    // 点按 = 在手指处左键单击，拖动 = 按住左键拖动，长按 = 右键，多指手势期间不触发左键。
+    private boolean touchDragging = false;
+    private boolean touchGestureConsumed = false;
+    private final Runnable longPressRunnable = this::handleLongPress;
 
     public TouchpadView(Context context, XServer xServer, boolean capturePointerOnExternalMouse) {
         super(context);
@@ -151,6 +158,7 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
                 scrolling = false;
                 fingers[pointerId] = new Finger(event.getX(actionIndex), event.getY(actionIndex));
                 numFingers++;
+                if (moveCursorToTouchpoint) handleTouchDown(fingers[pointerId]);
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
@@ -186,6 +194,7 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
             case MotionEvent.ACTION_CANCEL:
                 for (byte i = 0; i < MAX_FINGERS; i++) fingers[i] = null;
                 numFingers = 0;
+                if (moveCursorToTouchpoint) resetTouchGesture();
                 break;
         }
 
@@ -193,6 +202,7 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
     }
 
     private void handleFingerUp(Finger finger1) {
+        if (moveCursorToTouchpoint && handleTouchUp(finger1)) return;
         switch (numFingers) {
             case 1:
                 if (finger1.isTap()) {
@@ -220,6 +230,10 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
 
     private void handleFingerMove(Finger finger1) {
         if (!isEnabled()) return;
+        if (moveCursorToTouchpoint && numFingers == 1 && finger1 != mouseMoveFinger) {
+            handleTouchMove(finger1);
+            return;
+        }
         boolean skipPointerMove = false;
 
         Finger finger2 = numFingers == 2 ? findSecondFinger(finger1) : null;
@@ -264,6 +278,77 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
                 else xServer.injectPointerMoveDelta(dx, dy);
             }
         }
+    }
+
+    // ---- Gal4Android：触屏模式 ----
+
+    private void moveCursorTo(Finger finger) {
+        int x = Mathf.clamp(finger.x, 0, xServer.screenInfo.width - 1);
+        int y = Mathf.clamp(finger.y, 0, xServer.screenInfo.height - 1);
+        xServer.injectPointerMove(x, y);
+    }
+
+    private void handleTouchDown(Finger finger) {
+        if (numFingers == 1) {
+            touchDragging = false;
+            touchGestureConsumed = false;
+            if (isEnabled()) moveCursorTo(finger);
+            postDelayed(longPressRunnable, LONG_PRESS_MILLISECONDS);
+        }
+        else {
+            // 第二根手指落下：交给原有的双指手势（双指点按右键、双指滑动滚轮），不再触发左键单击。
+            removeCallbacks(longPressRunnable);
+            touchGestureConsumed = true;
+            if (touchDragging) {
+                touchDragging = false;
+                xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT);
+            }
+        }
+    }
+
+    private void handleLongPress() {
+        if (numFingers != 1 || touchDragging || touchGestureConsumed || !isEnabled() || !pointerButtonRightEnabled) return;
+        touchGestureConsumed = true;
+        xServer.injectPointerButtonPress(Pointer.Button.BUTTON_RIGHT);
+        postDelayed(() -> xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_RIGHT), 30);
+    }
+
+    private void handleTouchMove(Finger finger) {
+        if (touchGestureConsumed) return;
+        if (!touchDragging) {
+            if (finger.travelDistance() < MAX_TAP_TRAVEL_DISTANCE) return;
+            removeCallbacks(longPressRunnable);
+            touchDragging = true;
+            if (pointerButtonLeftEnabled) xServer.injectPointerButtonPress(Pointer.Button.BUTTON_LEFT);
+        }
+        moveCursorTo(finger);
+    }
+
+    /** @return 是否已处理（单指手势）；多指手势交给原有逻辑。 */
+    private boolean handleTouchUp(Finger finger) {
+        if (numFingers != 1) return false;
+        removeCallbacks(longPressRunnable);
+        boolean consumed = touchGestureConsumed;
+        boolean dragging = touchDragging;
+        resetTouchGesture();
+        if (!isEnabled()) return true;
+        if (dragging) {
+            moveCursorTo(finger);
+            xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT);
+        }
+        else if (!consumed && pointerButtonLeftEnabled) {
+            moveCursorTo(finger);
+            xServer.injectPointerButtonPress(Pointer.Button.BUTTON_LEFT);
+            postDelayed(() -> xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT), 30);
+        }
+        return true;
+    }
+
+    private void resetTouchGesture() {
+        removeCallbacks(longPressRunnable);
+        if (touchDragging) xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT);
+        touchDragging = false;
+        touchGestureConsumed = false;
     }
 
     public void mouseMove(float x, float y, int action) {

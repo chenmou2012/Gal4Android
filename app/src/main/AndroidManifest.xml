@@ -21,6 +21,8 @@
 
     <application
         android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher_gal4"
+        android:roundIcon="@mipmap/ic_launcher_gal4"
         android:theme="@style/Theme.Gal4Android"
         android:supportsRtl="true">
 

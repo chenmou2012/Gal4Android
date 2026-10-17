@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="gal4_window_background">#FFFFF8F7</color>
+    <color name="gal4_icon_start">#FFE96A97</color>
+    <color name="gal4_icon_end">#FF8A63C9</color>
+</resources>
