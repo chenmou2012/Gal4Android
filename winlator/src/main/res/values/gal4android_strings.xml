@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gal4Android 新增的字符串，单独放一个文件，方便与上游合并。 -->
+<resources>
+    <string name="gal4android_runtime_name">Wine 运行环境</string>
+</resources>
