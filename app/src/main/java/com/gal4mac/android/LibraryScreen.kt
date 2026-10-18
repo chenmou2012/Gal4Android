@@ -1,6 +1,7 @@
 package com.gal4mac.android
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -10,6 +11,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -39,11 +44,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -67,6 +74,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -84,6 +94,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -98,6 +110,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -114,7 +128,8 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
-    val games by viewModel.games.collectAsState()
+    val allGames by viewModel.games.collectAsState()
+    val importer: ImportViewModel = viewModel()
     val importing by viewModel.importing.collectAsState()
     val message by viewModel.messages.collectAsState()
     val runnerSetup by viewModel.runnerSetup.collectAsState()
@@ -126,9 +141,24 @@ fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     var showReceive by rememberSaveable { mutableStateOf(false) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var coverTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    // 封面轮播（默认）或网格，记住用户的选择。
+    val prefs = remember { context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
+    var gridView by remember { mutableStateOf(prefs.getBoolean("grid_view", false)) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var showLinkDialog by rememberSaveable { mutableStateOf(false) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val games = remember(allGames, query) {
+        val text = query.trim()
+        if (text.isEmpty()) allGames else allGames.filter { it.name.contains(text, ignoreCase = true) }
+    }
 
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let(viewModel::importTree)
+    }
+    // 分卷压缩包需要一次选中多个文件；很多文件管理器认不出 7z 的类型，所以不限制类型。
+    val pickArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) importer.importArchives(uris)
     }
     val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val game = games.find { it.id == coverTargetId }
@@ -137,6 +167,13 @@ fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         viewModel.startReceiving()
+    }
+
+    // 启动时在后台扫描游戏库文件夹，只添加新游戏。
+    LaunchedEffect(Unit) { LibraryFolders.autoScan(context, viewModel) }
+    BackHandler(enabled = searching) {
+        searching = false
+        query = ""
     }
 
     LaunchedEffect(message) {
@@ -159,6 +196,26 @@ fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
         )
     }
 
+    if (showAddSheet) {
+        AddGameSheet(
+            onPickFolder = { pickFolder.launch(null) },
+            onPickArchive = { pickArchive.launch(arrayOf("*/*")) },
+            onLink = { showLinkDialog = true },
+            onReceive = { showReceive = true },
+            onDismiss = { showAddSheet = false },
+        )
+    }
+    if (showLinkDialog) {
+        DownloadLinkDialog(
+            onConfirm = {
+                showLinkDialog = false
+                importer.importLink(it)
+            },
+            onDismiss = { showLinkDialog = false },
+        )
+    }
+    ImportFlowDialog(importer, viewModel)
+
     runnerSetup?.let { setup ->
         RunnerSetupDialog(
             setup = setup,
@@ -167,7 +224,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
         )
     }
 
-    games.find { it.id == selectedId }?.let { game ->
+    allGames.find { it.id == selectedId }?.let { game ->
         GameDetailSheet(
             game = game,
             viewModel = viewModel,
@@ -185,10 +242,13 @@ fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // 横屏手机高度有限，用普通标题栏；其余用大标题栏。
-        val compactHeight = maxHeight < 480.dp
+        val carousel = !gridView && games.isNotEmpty()
+        val noMatches = allGames.isNotEmpty() && games.isEmpty()
+        // 横屏手机高度有限、以及轮播视图（需要纵向空间放大卡片），用普通标题栏；其余用大标题栏。
+        val landscapeCompact = maxHeight < 480.dp
+        val compactHeight = maxHeight < 480.dp || carousel
         val wide = maxWidth >= 600.dp
-        val scrollBehavior = if (compactHeight) {
+        val scrollBehavior = if (compactHeight || searching) {
             TopAppBarDefaults.pinnedScrollBehavior()
         } else {
             TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -199,17 +259,74 @@ fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
         Scaffold(
             modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
             contentWindowInsets = WindowInsets.safeDrawing,
+            // 轮播视图的背景是模糊封面，标题栏和容器透明。
+            containerColor = if (carousel) Color.Transparent else MaterialTheme.colorScheme.background,
             topBar = {
                 Column {
-                    val title = @Composable { Text("我的游戏", fontWeight = FontWeight.Bold) }
-                    val actions = @Composable {
-                        LibraryActions(
-                            onReceive = { showReceive = true },
-                            onWineSettings = { RunnerLauncher.openWineSettings(context) },
-                        )
+                    val title = @Composable {
+                        if (searching) {
+                            SearchField(
+                                query = query,
+                                onQueryChange = { query = it },
+                                onClose = {
+                                    searching = false
+                                    query = ""
+                                },
+                            )
+                        } else {
+                            Text("我的游戏", fontWeight = FontWeight.Bold)
+                        }
                     }
-                    if (compactHeight) {
-                        TopAppBar(title = title, actions = { actions() }, scrollBehavior = scrollBehavior)
+                    val actions = @Composable {
+                        if (allGames.isNotEmpty() && !searching) {
+                            IconButton(onClick = { searching = true }) {
+                                Icon(Icons.Default.Search, contentDescription = "搜索游戏")
+                            }
+                        }
+                        if (games.isNotEmpty()) {
+                            IconButton(onClick = {
+                                gridView = !gridView
+                                prefs.edit().putBoolean("grid_view", gridView).apply()
+                            }) {
+                                Icon(
+                                    if (gridView) AppIcons.ViewCarousel else AppIcons.ViewGrid,
+                                    contentDescription = if (gridView) "封面轮播" else "全部游戏网格",
+                                )
+                            }
+                        }
+                        if (!searching) {
+                            LibraryActions(
+                                onReceive = { showReceive = true },
+                                onWineSettings = { RunnerLauncher.openWineSettings(context) },
+                            )
+                        }
+                    }
+                    if (carousel && !searching && landscapeCompact) {
+                        // 横屏轮播：卡片一直延伸到状态栏下方。用不拦截触摸的普通一行代替 TopAppBar
+                        // （TopAppBar 整行都会吃掉点击），只有图标按钮可点，卡片顶部仍能点开详情。
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                                .height(56.dp)
+                                .padding(start = 16.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ProvideTextStyle(MaterialTheme.typography.titleLarge) { title() }
+                            Spacer(Modifier.weight(1f))
+                            actions()
+                        }
+                    } else if (compactHeight || searching) {
+                        TopAppBar(
+                            title = title,
+                            actions = { actions() },
+                            scrollBehavior = scrollBehavior,
+                            colors = if (carousel) {
+                                TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent)
+                            } else {
+                                TopAppBarDefaults.topAppBarColors()
+                            },
+                        )
                     } else {
                         LargeTopAppBar(title = title, actions = { actions() }, scrollBehavior = scrollBehavior)
                     }
@@ -218,21 +335,31 @@ fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
             },
             snackbarHost = { SnackbarHost(snackbar) },
             floatingActionButton = {
-                if (games.isNotEmpty()) {
+                if (allGames.isNotEmpty() && !searching) {
                     ExtendedFloatingActionButton(
-                        onClick = { pickFolder.launch(null) },
-                        expanded = atTop,
+                        onClick = { showAddSheet = true },
+                        expanded = atTop && !carousel,
                         icon = { Icon(Icons.Default.Add, contentDescription = null) },
                         text = { Text("添加游戏") },
                     )
                 }
             },
         ) { padding ->
-            if (games.isEmpty()) {
+            if (noMatches) {
+                NoSearchResults(query = query.trim(), modifier = Modifier.padding(padding), onClear = { query = "" })
+            } else if (games.isEmpty()) {
                 EmptyLibrary(
                     modifier = Modifier.padding(padding),
                     onPickFolder = { pickFolder.launch(null) },
                     onReceive = { showReceive = true },
+                    onMore = { showAddSheet = true },
+                )
+            } else if (carousel) {
+                GameCarousel(
+                    games = games,
+                    padding = padding,
+                    onOpen = { selectedId = it.id },
+                    onPlay = { viewModel.launch(context, it) },
                 )
             } else {
                 GameGrid(
@@ -240,6 +367,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
                     padding = padding,
                     sidePadding = if (wide) 24.dp else 16.dp,
                     gridState = gridState,
+                    showContinue = query.isBlank(),
                     onOpen = { selectedId = it.id },
                     onPlay = { viewModel.launch(context, it) },
                 )
@@ -283,7 +411,7 @@ private fun LibraryActions(onReceive: () -> Unit, onWineSettings: () -> Unit) {
 // ---------- 空状态 ----------
 
 @Composable
-private fun EmptyLibrary(modifier: Modifier, onPickFolder: () -> Unit, onReceive: () -> Unit) {
+private fun EmptyLibrary(modifier: Modifier, onPickFolder: () -> Unit, onReceive: () -> Unit, onMore: () -> Unit) {
     Box(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         contentAlignment = Alignment.Center,
@@ -331,6 +459,57 @@ private fun EmptyLibrary(modifier: Modifier, onPickFolder: () -> Unit, onReceive
                 Spacer(Modifier.width(8.dp))
                 Text("从电脑传输")
             }
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = onMore) { Text("从压缩包或下载链接导入") }
+        }
+    }
+}
+
+/** 顶部标题栏里的搜索框。 */
+@Composable
+private fun SearchField(query: String, onQueryChange: (String) -> Unit, onClose: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    TextField(
+        value = query,
+        onValueChange = onQueryChange,
+        placeholder = { Text("搜索游戏") },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        trailingIcon = {
+            IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "关闭搜索") }
+        },
+        singleLine = true,
+        shape = CircleShape,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        colors = TextFieldDefaults.colors(
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+        modifier = Modifier.fillMaxWidth().padding(end = 8.dp).focusRequester(focus),
+    )
+}
+
+@Composable
+private fun NoSearchResults(query: String, modifier: Modifier, onClear: () -> Unit) {
+    Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                Icons.Default.Search,
+                contentDescription = null,
+                modifier = Modifier.size(48.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("没有找到「$query」", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "换个关键词试试",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onClear) { Text("清除搜索") }
         }
     }
 }
@@ -343,12 +522,13 @@ private fun GameGrid(
     padding: PaddingValues,
     sidePadding: Dp,
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
+    showContinue: Boolean,
     onOpen: (Game) -> Unit,
     onPlay: (Game) -> Unit,
 ) {
     val direction = LocalLayoutDirection.current
     // 列表按最近游玩排序，第一个玩过的就是“继续游戏”。
-    val recent = games.firstOrNull()?.takeIf { it.lastPlayed != null }
+    val recent = games.firstOrNull()?.takeIf { showContinue && it.lastPlayed != null }
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(150.dp),
@@ -376,7 +556,7 @@ private fun GameGrid(
         }
         item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
             Text(
-                "全部游戏 · ${games.size}",
+                (if (showContinue) "全部游戏" else "搜索结果") + " · ${games.size}",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(top = if (recent != null) 8.dp else 0.dp),
@@ -501,7 +681,7 @@ private fun PosterCard(game: Game, onClick: () -> Unit, onPlay: () -> Unit) {
 }
 
 /** “已玩 2小时 · 上次 今天”；从没玩过时为 null。 */
-private fun playStats(game: Game): String? = listOfNotNull(
+internal fun playStats(game: Game): String? = listOfNotNull(
     game.playSeconds.takeIf { it > 0 }?.let { "已玩 ${formatDuration(it)}" },
     formatLastPlayed(game.lastPlayed)?.let { "上次 $it" },
 ).joinToString(" · ").ifEmpty { null }
@@ -509,7 +689,7 @@ private fun playStats(game: Game): String? = listOfNotNull(
 // ---------- 封面 ----------
 
 @Composable
-private fun rememberCover(game: Game): ImageBitmap? {
+internal fun rememberCover(game: Game): ImageBitmap? {
     val context = LocalContext.current
     val version by Covers.version.collectAsState()
     val cover by produceState<ImageBitmap?>(null, game.id, version) {
@@ -528,8 +708,12 @@ private val placeholderGradients = listOf(
     Color(0xFFFFCC80) to Color(0xFFE57373),
 )
 
+/** 没有封面时的渐变色，按名字固定选一组。 */
+internal fun placeholderGradient(game: Game): Pair<Color, Color> =
+    placeholderGradients[Math.floorMod(game.name.hashCode(), placeholderGradients.size)]
+
 @Composable
-private fun GameCover(game: Game, modifier: Modifier, shape: Shape) {
+internal fun GameCover(game: Game, modifier: Modifier, shape: Shape) {
     val cover = rememberCover(game)
     Box(modifier.clip(shape)) {
         if (cover != null) {
@@ -540,7 +724,7 @@ private fun GameCover(game: Game, modifier: Modifier, shape: Shape) {
                 modifier = Modifier.matchParentSize(),
             )
         } else {
-            val (start, end) = placeholderGradients[Math.floorMod(game.name.hashCode(), placeholderGradients.size)]
+            val (start, end) = placeholderGradient(game)
             BoxWithConstraints(
                 Modifier.matchParentSize().background(Brush.linearGradient(listOf(start, end))),
                 contentAlignment = Alignment.Center,
@@ -580,6 +764,13 @@ private fun GameDetailSheet(
     var removing by remember { mutableStateOf(false) }
     var editingContainer by remember { mutableStateOf(false) }
     var advancedOpen by rememberSaveable { mutableStateOf(false) }
+    var steamMatching by remember { mutableStateOf(false) }
+    var steamCloud by remember { mutableStateOf(false) }
+    var managingSaves by remember { mutableStateOf(false) }
+
+    if (steamMatching) SteamMatchDialog(game, viewModel, onDismiss = { steamMatching = false })
+    if (steamCloud) SteamCloudDialog(game, viewModel, onDismiss = { steamCloud = false })
+    if (managingSaves) SaveManagerDialog(game, viewModel, onDismiss = { managingSaves = false })
 
     if (renaming) {
         RenameDialog(
@@ -673,6 +864,28 @@ private fun GameDetailSheet(
 
             Spacer(Modifier.height(12.dp))
             SettingsGroup {
+                SheetItem(
+                    icon = Icons.Default.Search,
+                    title = "Steam 信息",
+                    supporting = if (game.steamAppId != null) "已关联 Steam 游戏" else "关联后自动获取封面和介绍",
+                    onClick = { steamMatching = true },
+                )
+                SheetItem(
+                    icon = AppIcons.CloudDownload,
+                    title = "同步 Steam 云存档",
+                    supporting = if (game.steamAppId != null) "从 Steam 下载存档到这台设备" else "需要先关联 Steam 游戏",
+                    onClick = { if (game.steamAppId != null) steamCloud = true else steamMatching = true },
+                )
+                SheetItem(
+                    icon = AppIcons.Save,
+                    title = "存档备份与恢复",
+                    supporting = "导出存档，或从备份恢复",
+                    onClick = { managingSaves = true },
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            SettingsGroup {
                 val arrow by animateFloatAsState(if (advancedOpen) 180f else 0f, label = "arrow")
                 SheetItem(
                     icon = AppIcons.Tune,
@@ -715,6 +928,25 @@ private fun GameDetailSheet(
                                     onClick = { viewModel.chooseRunner(game, candidate.id) },
                                 ),
                             )
+                        }
+                        if (runner == RunnerResolver.RUNTIME) {
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        Text(
+                            "语言环境",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 16.dp, top = 12.dp),
+                        )
+                        Text(
+                            "游戏文字显示成乱码时可以试试。需要在第一次开始游戏之前设置。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                        LocaleOptions(
+                            selected = game.locale,
+                            onSelect = { locale -> viewModel.updateGame(game) { it.copy(locale = locale) } },
+                        )
                         }
                         if (runner == RunnerResolver.WINLATOR) {
                             HorizontalDivider(Modifier.padding(horizontal = 16.dp))

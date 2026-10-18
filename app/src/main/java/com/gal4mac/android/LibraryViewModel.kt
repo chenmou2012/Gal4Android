@@ -56,6 +56,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     init {
         syncReceivedGames()
         detectMissingCovers()
+        autoMatchSteam()
         viewModelScope.launch {
             ReceiveHub.finished.collect { folder ->
                 syncReceivedGames()
@@ -87,13 +88,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     store.upsert(Game(name = dir.name, location = dir.absolutePath, engine = engine, executable = detector.findExecutable(tree, engine)))
                         .also { detectCover(it, tree) }
                 }
-            if (added.isNotEmpty()) refresh()
+            if (added.isNotEmpty()) {
+                refresh()
+                autoMatchSteam()
+            }
         }
     }
 
     /** 封面检测失败不影响其他流程。在 IO 线程调用。 */
     private fun detectCover(game: Game, tree: FileTree) {
         runCatching { Covers.detect(getApplication(), game, tree) }
+            .onFailure { android.util.Log.w("Gal4Android", "封面检测失败：${game.name}", it) }
     }
 
     /** 给还没有封面的老游戏在后台找一次封面。 */
@@ -113,7 +118,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             _importing.value = true
             try {
                 // 持久化读权限，否则重启 App 后就无法再访问这个目录。
-                app.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                // 同时保留写权限：导入存档、同步云存档时可能要写回游戏目录（吉里吉里等引擎的存档在游戏目录里）。
+                app.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
                 val game = withContext(Dispatchers.IO) {
                     val tree = DocumentTree.fromTreeUri(app.contentResolver, treeUri)
                     val engine = detector.detect(tree)
@@ -127,6 +136,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     ).also { detectCover(it, tree) }
                 }
                 refresh()
+                autoMatchSteam()
                 _messages.value = if (game.engine == EngineType.UNKNOWN) {
                     "已添加《${game.name}》，但暂时还不支持这个游戏"
                 } else {
@@ -230,6 +240,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         if (trimmed.isEmpty() || trimmed == game.name) return
         store.update(game.id) { it.copy(name = trimmed) }
         refresh()
+        // 改名后用新名字再自动匹配一次 Steam。
+        if (game.steamAppId == null) {
+            SteamAutoMatch.markTried(getApplication(), game, tried = false)
+            autoMatchSteam()
+        }
     }
 
     /** 用户从相册选的封面。 */
@@ -253,6 +268,37 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         refresh()
+    }
+
+    // ---- 供其他页面（Steam、存档、游戏库文件夹、设置）使用的通用接口 ----
+
+    /** 修改一个游戏的记录（Steam AppID、语言环境等）。 */
+    fun updateGame(game: Game, transform: (Game) -> Game) {
+        store.update(game.id, transform)
+        refresh()
+    }
+
+    /** 加入游戏库；同一位置已存在时只更新检测结果，保留用户数据。返回库里的记录。在任意线程调用。 */
+    fun addGame(game: Game): Game = store.upsert(game).also {
+        refresh()
+        autoMatchSteam()
+    }
+
+    /** 在后台给还没关联的游戏自动匹配 Steam（见 [SteamAutoMatch]）。可以重复调用。 */
+    fun autoMatchSteam() {
+        viewModelScope.launch {
+            val matched = SteamAutoMatch.run(
+                getApplication(),
+                games = { store.games },
+                update = { game, transform -> updateGame(game, transform) },
+            )
+            if (matched > 0) _messages.value = "已为 $matched 个游戏自动匹配 Steam 信息"
+        }
+    }
+
+    /** 在主界面底部显示一条提示。 */
+    fun showMessage(message: String) {
+        _messages.value = message
     }
 
     fun consumeMessage() {

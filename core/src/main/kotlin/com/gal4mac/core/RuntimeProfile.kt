@@ -15,24 +15,32 @@ object RuntimeProfile {
     /** 每个游戏一个容器，名字里带游戏 ID，避免同名游戏共用存档和设置。 */
     fun containerName(game: Game): String = "Gal4Android ${game.name} [${game.id.take(8)}]"
 
-    fun containerConfig(engine: EngineType): JsonObject {
+    @Suppress("UNUSED_PARAMETER")
+    fun containerConfig(engine: EngineType, locale: WineLocale = WineLocale.AUTOMATIC): JsonObject {
         val config = mutableMapOf<String, JsonPrimitive>(
             "screenSize" to JsonPrimitive("1280x720"),
-            "envVars" to JsonPrimitive(BASE_ENV_VARS),
+            "envVars" to JsonPrimitive(envVars(locale)),
         )
-        when (engine) {
-            // 2D 引擎：WineD3D 走 OpenGL，比 DXVK 更省资源也更稳定，和 Mac 版的经验一致。
-            EngineType.KIRIKIRI, EngineType.SIGLUS, EngineType.REAL_LIVE, EngineType.NSCRIPTER,
-            EngineType.YURIS, EngineType.ARTEMIS, EngineType.TYRANO_SCRIPT, EngineType.RENPY ->
-                config["dxwrapper"] = JsonPrimitive("wined3d")
-            // Unity 等 3D 引擎保持 Winlator 默认的 DXVK。
-            else -> Unit
-        }
+        // 所有引擎都用 DXVK（Direct3D → Vulkan）。手机上的 WineD3D 要经过 OpenGL → Gladio → Vulkan 多一层转译，
+        // 2026-10 在麒麟 9000 上实测吉里吉里游戏标题画面 18 帧，DXVK 25 帧；DirectDraw/GDI 游戏不受影响。
+        config["dxwrapper"] = JsonPrimitive("dxvk")
         return JsonObject(config)
     }
 
+    /** 按游戏的引擎和语言环境生成容器配置。 */
+    fun containerConfig(game: Game): JsonObject = containerConfig(game.engine, game.locale)
+
     /** 传给运行时的 JSON 字符串。 */
     fun containerConfigJson(engine: EngineType): String = containerConfig(engine).toString()
+
+    /** 传给运行时的 JSON 字符串，包含游戏的语言环境。 */
+    fun containerConfigJson(game: Game): String = containerConfig(game).toString()
+
+    /** 指定语言环境时追加 LC_ALL / LANG，让 Wine 按对应的代码页显示文字（与 Mac 版相同）。 */
+    private fun envVars(locale: WineLocale): String {
+        val unix = locale.unixLocale ?: return BASE_ENV_VARS
+        return "$BASE_ENV_VARS LC_ALL=$unix LANG=$unix"
+    }
 
     /** 主程序的 Unix 路径；游戏不在内部存储或没识别出主程序时返回 null。 */
     fun execPath(game: Game): String? {

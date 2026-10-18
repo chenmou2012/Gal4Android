@@ -17,6 +17,8 @@ public class Texture {
     protected int format = GLES11Ext.GL_BGRA;
     protected boolean needsUpdate = true;
     private boolean flipY = false;
+    private short readBufferWidth;
+    private short readBufferHeight;
     protected Drawable owner;
 
     public Texture(Drawable owner) {
@@ -38,6 +40,8 @@ public class Texture {
 
     public void allocateTexture(short width, short height, ByteBuffer data) {
         generateTextureId();
+        readBufferWidth = 0;
+        readBufferHeight = 0;
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1);
@@ -152,7 +156,16 @@ public class Texture {
     public void copyFromReadBuffer(short width, short height) {
         if (!isAllocated()) allocateTexture(width, height, null);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId);
-        GLES20.glCopyTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 0, 0, width, height, 0);
+        // Gladio / VirGL submit every frame here. Reuse the backing storage until
+        // the window is resized, rather than redefining a full texture per frame.
+        if (readBufferWidth != width || readBufferHeight != height) {
+            GLES20.glCopyTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 0, 0, width, height, 0);
+            readBufferWidth = width;
+            readBufferHeight = height;
+        }
+        else {
+            GLES20.glCopyTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+        }
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
         GLES20.glFlush();
     }
@@ -163,5 +176,7 @@ public class Texture {
             GLES20.glDeleteTextures(textureIds.length, textureIds, 0);
             textureId = 0;
         }
+        readBufferWidth = 0;
+        readBufferHeight = 0;
     }
 }

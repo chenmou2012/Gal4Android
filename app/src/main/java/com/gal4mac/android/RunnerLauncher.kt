@@ -57,7 +57,7 @@ object RunnerLauncher {
         )
         return Intent(context, ExternalLaunchActivity::class.java)
             .putExtra(ExternalLaunchActivity.EXTRA_CONTAINER_NAME, RuntimeProfile.containerName(game))
-            .putExtra(ExternalLaunchActivity.EXTRA_CONTAINER_CONFIG, RuntimeProfile.containerConfigJson(game.engine))
+            .putExtra(ExternalLaunchActivity.EXTRA_CONTAINER_CONFIG, RuntimeProfile.containerConfigJson(game))
             .putExtra(ExternalLaunchActivity.EXTRA_EXEC_PATH, execPath)
             .putExtra(ExternalLaunchActivity.EXTRA_CALLBACK, callback)
     }

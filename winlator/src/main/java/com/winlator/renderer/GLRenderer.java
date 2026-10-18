@@ -94,7 +94,9 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
         GLES20.glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 
-        EGL14.eglSwapInterval(EGL14.eglGetCurrentDisplay(), 0);
+        // Pace presentation with the display instead of flooding its buffer queue.
+        // Rendering remains on demand, so an idle game does not redraw continuously.
+        EGL14.eglSwapInterval(EGL14.eglGetCurrentDisplay(), 1);
     }
 
     @Override

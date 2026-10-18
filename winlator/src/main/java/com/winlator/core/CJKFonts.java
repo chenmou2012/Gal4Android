@@ -24,8 +24,9 @@ import java.util.Arrays;
  * 保留 ASCII/拉丁/希腊/西里尔、标点和符号、假名、CJK 基本区（U+4E00–9FFF）、兼容汉字、全角字符，
  * 去掉 hinting，只留 vert/vrt2/halt/palt/kern 特性，约 5 MB。
  *
- * 注意：Wine 在 ANSI 代码页变化时会重写 Tahoma 等字体的 SystemLink。目前 Winlator 对中文系统
- * 传 LC_ALL=en_US.UTF-8，代码页与容器模板一致（1252），不会被重写；以后若按游戏改 LC_ALL，要在启动后重新调用 {@link #install}。
+ * 注意：Wine 在 ANSI 代码页变化时会重写 Tahoma 等字体的 SystemLink（比较 HKCU\Software\Wine\Fonts
+ * 里记录的 "Codepages"）。Gal4Android 可以按游戏把 LC_ALL 设成中文或日文，代码页随之变成 936/932，
+ * 所以创建容器时用 {@link #matchCodepages} 预先写入对应的代码页，Wine 第一次启动时就不会覆盖这里的设置。
  */
 public final class CJKFonts {
     public static final String FILE_NAME = "NotoSansSC-Regular.otf";
@@ -79,6 +80,27 @@ public final class CJKFonts {
             registryEditor.setStringValues("Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes", substitutes);
         }
         return true;
+    }
+
+    /**
+     * 按容器环境变量里的 LC_ALL 预先写入 Wine 记录的代码页（"ANSI,OEM"），见类注释。
+     * 只处理 Gal4Android 会设置的中文和日文，其余情况保持容器模板的 1252,437。
+     */
+    public static void matchCodepages(File containerDir, String envVars) {
+        String codepages = null;
+        if (envVars != null) {
+            for (String item : envVars.split(" ")) {
+                if (!item.startsWith("LC_ALL=")) continue;
+                String locale = item.substring("LC_ALL=".length());
+                if (locale.startsWith("zh_CN")) codepages = "936,936";
+                else if (locale.startsWith("ja_JP")) codepages = "932,932";
+            }
+        }
+        if (codepages == null) return;
+        File userRegFile = new File(containerDir, ".wine/user.reg");
+        try (WineRegistryEditor registryEditor = new WineRegistryEditor(userRegFile)) {
+            registryEditor.setStringValue("Software\\Wine\\Fonts", "Codepages", codepages);
+        }
     }
 
     private static File getFontFile(File containerDir) {

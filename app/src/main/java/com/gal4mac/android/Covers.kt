@@ -52,7 +52,8 @@ object Covers {
                 val rank = candidateNames.indexOf(base)
                 if (rank >= 0 && ext in imageExtensions) rank to child else null
             }
-            .minByOrNull { it.first }?.second ?: return false
+            .minByOrNull { it.first }?.second
+        if (image == null) return false
         return save(context, game) { image.openStream() }
     }
 
@@ -60,13 +61,18 @@ object Covers {
     fun import(context: Context, game: Game, uri: Uri): Boolean =
         save(context, game) { context.contentResolver.openInputStream(uri) }
 
+    /** 下载好的图片文件（例如 Steam 封面），覆盖原有封面。在 IO 线程调用。 */
+    fun importFile(context: Context, game: Game, file: File): Boolean =
+        save(context, game) { file.inputStream() }
+
     fun remove(context: Context, game: Game) {
         if (file(context, game).delete()) _version.value++
     }
 
     private fun save(context: Context, game: Game, open: () -> InputStream?): Boolean {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        open()?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return false
+        // 只读尺寸时 decodeStream 总是返回 null，结果看 bounds。
+        (open() ?: return false).use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
         var sample = 1
         while (bounds.outHeight / (sample * 2) >= MAX_HEIGHT) sample *= 2

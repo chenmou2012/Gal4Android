@@ -4,6 +4,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RuntimeProfileTest {
@@ -16,8 +17,17 @@ class RuntimeProfileTest {
     )
 
     @Test fun twoDimensionalEnginesUseWineD3D() {
-        assertEquals("wined3d", RuntimeProfile.containerConfig(EngineType.KIRIKIRI)["dxwrapper"]!!.jsonPrimitive.content)
-        assertFalse(RuntimeProfile.containerConfig(EngineType.UNITY).containsKey("dxwrapper"))
+        assertEquals("dxvk", RuntimeProfile.containerConfig(EngineType.KIRIKIRI)["dxwrapper"]!!.jsonPrimitive.content)
+        assertEquals("dxvk", RuntimeProfile.containerConfig(EngineType.UNITY)["dxwrapper"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun localeAddsLanguageVariables() {
+        val automatic = RuntimeProfile.containerConfig(game)["envVars"]!!.jsonPrimitive.content
+        assertFalse("LC_ALL" in automatic)
+        val japanese = RuntimeProfile.containerConfig(game.copy(locale = WineLocale.JAPANESE))["envVars"]!!.jsonPrimitive.content
+        assertTrue(japanese.endsWith(" LC_ALL=ja_JP.UTF-8 LANG=ja_JP.UTF-8"))
+        assertTrue(RuntimeProfile.containerConfigJson(game.copy(locale = WineLocale.SIMPLIFIED_CHINESE)).contains("LC_ALL=zh_CN.UTF-8"))
+        assertEquals(RuntimeProfile.containerConfigJson(EngineType.KIRIKIRI), RuntimeProfile.containerConfigJson(game))
     }
 
     @Test fun containerNameIsUniquePerGame() {

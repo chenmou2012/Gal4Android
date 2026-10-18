@@ -19,12 +19,15 @@
         <package android:name="com.winlator" />
     </queries>
 
+    <!-- 声明为游戏：部分厂商（如华为的游戏助手）会对游戏类应用做调度和频率上的优化。 -->
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher_gal4"
         android:roundIcon="@mipmap/ic_launcher_gal4"
         android:theme="@style/Theme.Gal4Android"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:appCategory="game"
+        android:isGame="true">
 
         <activity
             android:name=".MainActivity"
@@ -41,6 +44,13 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:screenOrientation="sensorLandscape"
             android:theme="@style/Theme.Gal4Android.Fullscreen"
+            android:exported="false" />
+
+        <!-- Steam 网页登录（主进程，与 SteamSession 共用 WebView 的 Cookie）。 -->
+        <activity
+            android:name=".SteamLoginActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
             android:exported="false" />
 
         <service

@@ -15,6 +15,7 @@ android {
         targetSdk = 28
         versionCode = 1
         versionName = "0.1.0-prototype"
+        testInstrumentationRunner = "com.gal4mac.android.RenderingInstrumentation"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -46,6 +47,9 @@ android {
 dependencies {
     implementation(project(":core"))
     implementation(project(":winlator"))
+    // 导入压缩包（zip / 7z）。与 :winlator 用的版本相同。
+    implementation("org.apache.commons:commons-compress:1.20")
+    implementation("org.tukaani:xz:1.7")
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)

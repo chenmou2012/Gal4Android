@@ -15,12 +15,10 @@ class LibraryStore(storageDirectory: File) {
     var games: List<Game> = load()
         private set
 
-    /** 同一位置重复导入时更新检测结果，保留原有记录的 id 和游玩记录。 */
+    /** 同一位置重复导入时只更新检测结果（引擎、主程序），保留用户数据：名字、游玩记录、各项设置。 */
     fun upsert(game: Game): Game {
         val existing = games.firstOrNull { it.location == game.location }
-        val merged = existing?.let {
-            game.copy(id = it.id, addedAt = it.addedAt, lastPlayed = it.lastPlayed, runnerId = it.runnerId)
-        } ?: game
+        val merged = existing?.copy(engine = game.engine, executable = game.executable) ?: game
         games = games.filterNot { it.id == merged.id } + merged
         save()
         return merged

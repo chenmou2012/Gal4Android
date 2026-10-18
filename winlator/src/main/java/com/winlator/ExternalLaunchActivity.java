@@ -12,7 +12,9 @@ import android.os.SystemClock;
 import android.widget.Toast;
 
 import com.winlator.container.Container;
+import com.winlator.core.CPUAffinity;
 import com.winlator.container.ContainerManager;
+import com.winlator.container.DXWrappers;
 import com.winlator.core.CJKFonts;
 import com.winlator.xenvironment.RootFS;
 import com.winlator.xenvironment.RootFSInstaller;
@@ -104,6 +106,11 @@ public class ExternalLaunchActivity extends Activity {
         try {
             data = containerConfig != null ? new JSONObject(containerConfig) : new JSONObject();
             data.put("name", containerName);
+            String cores = CPUAffinity.getPerformanceCoreList();
+            if (cores != null) {
+                data.put("cpuList", cores);
+                data.put("cpuListWoW64", cores);
+            }
         }
         catch (JSONException e) {
             fail("容器配置格式错误");
@@ -117,6 +124,29 @@ public class ExternalLaunchActivity extends Activity {
         });
     }
 
+    /**
+     * 游戏窗口出现时 Winlator 会按容器的核心列表设置游戏进程的亲和性，没设置时用全部核心，
+     * 会把继承来的“只用性能核心”覆盖掉（见 {@link CPUAffinity}）。老容器在这里补上。
+     */
+    private void applyPerformanceCores(Container container) {
+        String cores = CPUAffinity.getPerformanceCoreList();
+        if (cores == null || container.getCPUList() != null) return;
+        container.setCPUList(cores);
+        container.setCPUListWoW64(cores);
+        container.saveData();
+    }
+
+    /**
+     * 早期版本给 2D 引擎用 WineD3D 创建了容器，实测 DXVK 帧率高约 1/3（见 core 的 RuntimeProfile），
+     * 这里迁移一次并做标记；之后用户在 Winlator 设置里手动改回 WineD3D 也不会再被改掉。
+     */
+    private void migrateToDXVK(Container container) {
+        if (container.getExtra("gal4androidGraphicsProfile").equals("2")) return;
+        if (DXWrappers.WINED3D.equals(container.getDXWrapper())) container.setDXWrapper(DXWrappers.DXVK);
+        container.putExtra("gal4androidGraphicsProfile", "2");
+        container.saveData();
+    }
+
     /** 在加入内置中日文字体之前创建的容器，启动前补装。 */
     private void installFontsAndLaunch(Container container) {
         Handler handler = new Handler(Looper.getMainLooper());
@@ -127,6 +157,8 @@ public class ExternalLaunchActivity extends Activity {
     }
 
     private void launch(Container container) {
+        applyPerformanceCores(container);
+        migrateToDXVK(container);
         Intent intent = new Intent(this, XServerDisplayActivity.class);
         intent.putExtra("container_id", container.id);
         intent.putExtra("exec_path", execPath);

@@ -45,6 +45,7 @@ import com.winlator.contentdialog.VKD3DConfigDialog;
 import com.winlator.contentdialog.VirGLConfigDialog;
 import com.winlator.contentdialog.WineD3DConfigDialog;
 import com.winlator.core.AppUtils;
+import com.winlator.core.CPUAffinity;
 import com.winlator.core.DefaultVersion;
 import com.winlator.core.EnvVars;
 import com.winlator.core.FileUtils;
@@ -141,6 +142,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     public void onCreate(Bundle savedInstanceState) {
         AppUtils.setActivityTheme(this);
         super.onCreate(savedInstanceState);
+        // Gal4Android：在启动 X 服务器和 Wine 之前把本进程线程绑到性能核心，之后的线程和 Wine 进程都会继承。
+        CPUAffinity.pinCurrentProcessToPerformanceCores();
+        requestHighestSupportedRefreshRate();
         AppUtils.hideSystemUI(this);
         AppUtils.keepScreenOn(this);
         setContentView(R.layout.xserver_display_activity);
@@ -275,6 +279,18 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             }
             setupXEnvironment();
         });
+    }
+
+    private void requestHighestSupportedRefreshRate() {
+        android.view.Display display = getWindowManager().getDefaultDisplay();
+        android.view.Display.Mode bestMode = null;
+        for (android.view.Display.Mode mode : display.getSupportedModes()) {
+            if (bestMode == null || mode.getRefreshRate() > bestMode.getRefreshRate()) bestMode = mode;
+        }
+        if (bestMode != null && bestMode.getRefreshRate() > display.getRefreshRate()) {
+            getWindow().getAttributes().preferredDisplayModeId = bestMode.getModeId();
+            getWindow().setAttributes(getWindow().getAttributes());
+        }
     }
 
     @Override

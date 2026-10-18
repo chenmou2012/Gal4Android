@@ -116,6 +116,7 @@ public class ContainerManager {
                 return null;
             }
             CJKFonts.install(context, containerDir);
+            CJKFonts.matchCodepages(containerDir, container.getEnvVars());
 
             container.saveData();
             maxContainerId++;

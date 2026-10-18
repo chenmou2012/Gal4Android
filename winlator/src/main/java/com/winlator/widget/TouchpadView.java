@@ -24,6 +24,7 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
     private static final short MAX_TWO_FINGERS_SCROLL_DISTANCE = 350;
     public static final byte MAX_TAP_TRAVEL_DISTANCE = 10;
     public static final short MAX_TAP_MILLISECONDS = 200;
+    private static final long CLICK_RELEASE_DELAY_MILLISECONDS = 16;
     public static final float CURSOR_ACCELERATION = 1.5f;
     /** Gal4Android：触屏模式下按住多久算长按（右键）。 */
     private static final short LONG_PRESS_MILLISECONDS = 500;
@@ -310,7 +311,7 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
         if (numFingers != 1 || touchDragging || touchGestureConsumed || !isEnabled() || !pointerButtonRightEnabled) return;
         touchGestureConsumed = true;
         xServer.injectPointerButtonPress(Pointer.Button.BUTTON_RIGHT);
-        postDelayed(() -> xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_RIGHT), 30);
+        postDelayed(() -> xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_RIGHT), CLICK_RELEASE_DELAY_MILLISECONDS);
     }
 
     private void handleTouchMove(Finger finger) {
@@ -339,7 +340,7 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
         else if (!consumed && pointerButtonLeftEnabled) {
             moveCursorTo(finger);
             xServer.injectPointerButtonPress(Pointer.Button.BUTTON_LEFT);
-            postDelayed(() -> xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT), 30);
+            postDelayed(() -> xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT), CLICK_RELEASE_DELAY_MILLISECONDS);
         }
         return true;
     }
@@ -395,7 +396,7 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
             postDelayed(() -> {
                 xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT);
                 fingerPointerButtonLeft = null;
-            }, 30);
+            }, CLICK_RELEASE_DELAY_MILLISECONDS);
         }
     }
 
@@ -404,7 +405,7 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
             postDelayed(() -> {
                 xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_RIGHT);
                 fingerPointerButtonRight = null;
-            }, 30);
+            }, CLICK_RELEASE_DELAY_MILLISECONDS);
         }
     }
 

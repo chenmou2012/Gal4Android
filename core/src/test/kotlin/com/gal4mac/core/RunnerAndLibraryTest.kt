@@ -38,13 +38,16 @@ class RunnerAndLibraryTest {
         try {
             val store = LibraryStore(dir)
             val first = store.upsert(Game(name = "Aokana", location = "content://a", engine = EngineType.UNITY))
-            store.update(first.id) { it.copy(lastPlayed = 42) }
+            store.update(first.id) { it.copy(lastPlayed = 42, playSeconds = 3600, steamAppId = 1000, name = "苍之彼方") }
 
             val reimported = LibraryStore(dir).upsert(
                 Game(name = "Aokana", location = "content://a", engine = EngineType.UNITY, executable = "Aokana.exe"),
             )
             assertEquals(first.id, reimported.id)
             assertEquals(42L, reimported.lastPlayed)
+            assertEquals(3600L, reimported.playSeconds)
+            assertEquals(1000, reimported.steamAppId)
+            assertEquals("苍之彼方", reimported.name)
 
             val reloaded = LibraryStore(dir).games
             assertEquals(1, reloaded.size)
