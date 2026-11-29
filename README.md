@@ -27,6 +27,16 @@ Gal4Mac 的 Android 移植原型：一个 galgame 库管理和启动器。内置
   Noto Sans SC 的子集（SIL OFL 1.1，约 5 MB，覆盖 CJK 基本区、假名、全角字符和常用符号），创建容器时由 `core/CJKFonts.java`
   复制到 `C:\windows\Fonts`，并在注册表里把它挂到 Tahoma 等界面字体的 FontLink 后面、把 MS Gothic / SimSun / 微软雅黑等
   常用字体名替换成它。在这之前创建的容器会在下次从 Gal4Android 启动时补装。
+- **性能和画面。** 在麒麟 9000 上实测（吉里吉里游戏）后做了这些调整：
+  - 所有引擎默认用 DXVK（Direct3D → Vulkan）。WineD3D 要经过 OpenGL → Gladio → Vulkan 多一层，标题画面约 18 帧，DXVK 约 25 帧。
+    之前用 WineD3D 创建的容器在下次启动时迁移一次。
+  - Vortek 交换链改成多缓冲（`vortekrenderer/src/xwindow_swapchain.c`）：游戏画在自己的 2~3 张图上，present 时等渲染完成后
+    复制到窗口的 3 份显示缓冲区中没在显示的那一份，复制完成后再由 Java 换上去（`VortekRendererComponent.showWindowBuffer`）。
+    上游只有一张图且直接画在正在显示的窗口缓冲区上，屏幕会读到画了一半的帧（闪烁），CPU 和 GPU 也只能轮流工作。
+  - 打开 Box64 的持久翻译缓存（DynaCache，容器里的 `~/.cache/box64`），翻译过的代码下次启动直接复用。
+  - 容器的核心列表设为性能核心（`core/CPUAffinity.java`），由 Wine 在游戏进程里自己设置亲和性。在华为的内核上，
+    从别的进程调用 sched_setaffinity 会返回成功但不生效，所以没有从应用里直接绑定线程。
+    点击后的卡顿主要来自游戏主线程经 Box64 转译后满载一个核心。
 - 库模块的 R 常量不是 final，原来 `switch (R.id.xxx)` 的写法改成了 if/else。
 - 启动器右上角的 “Wine” 打开 Winlator 原本的界面，用于首次初始化、管理容器和调整操控设置。
 

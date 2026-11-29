@@ -31,7 +31,7 @@ public class ALSAClient {
     private int position;
     private int bufferSize;
     private byte frameBytes;
-    private short previousUnderrunCount = 0;
+    private int previousUnderrunCount = 0;
     private int bufferCapacity;
     private ByteBuffer sharedBuffer;
     private ByteBuffer auxBuffer;
@@ -179,7 +179,7 @@ public class ALSAClient {
     private void increaseBufferSizeIfUnderrunOccurs() {
         int underrunCount = audioTrack.getUnderrunCount();
         if (underrunCount > previousUnderrunCount && bufferSize < bufferCapacity) {
-            previousUnderrunCount = (short)underrunCount;
+            previousUnderrunCount = underrunCount;
             bufferSize += framesPerBuffer;
             audioTrack.setBufferSizeInFrames(bufferSize);
         }

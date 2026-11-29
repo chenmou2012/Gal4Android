@@ -46,7 +46,9 @@ data class ScanResult(val added: List<String>, val needsPermission: Boolean, val
 object LibraryFolders {
     private const val PREFS = "library"
     private const val KEY_ROOTS = "roots"
+    private const val KEY_DISMISSED = "dismissed_games"
 
+    private val dismissedLock = Any()
     private val _roots = MutableStateFlow<List<LibraryRoot>?>(null)
     private val _scanning = MutableStateFlow(false)
     val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
@@ -81,8 +83,59 @@ object LibraryFolders {
         }
         val current = roots(context).value
         if (current.any { it.uri == uri.toString() }) return false
+        clearDismissedUnder(context, uri.toString())
         save(context, current + LibraryRoot(uri.toString()))
         return true
+    }
+
+    /** 将游戏位置规范化为可持久化对比的路径或 URI。 */
+    fun normalizeLocation(location: String): String {
+        val path = StoragePaths.toFilePath(location) ?: location
+        return if (path.startsWith("/")) File(path).absolutePath else path
+    }
+
+    fun isDismissed(context: Context, location: String): Boolean = synchronized(dismissedLock) {
+        normalizeLocation(location) in loadDismissedLocked(context)
+    }
+
+    fun markDismissed(context: Context, location: String) {
+        val normalized = normalizeLocation(location)
+        synchronized(dismissedLock) {
+            val current = loadDismissedLocked(context)
+            if (current.add(normalized)) saveDismissedLocked(context, current)
+        }
+    }
+
+    fun clearDismissed(context: Context, location: String) {
+        val normalized = normalizeLocation(location)
+        synchronized(dismissedLock) {
+            val current = loadDismissedLocked(context)
+            if (current.remove(normalized)) saveDismissedLocked(context, current)
+        }
+    }
+
+    fun clearDismissedUnder(context: Context, rootLocation: String) {
+        val normalized = normalizeLocation(rootLocation)
+        val prefix = if (normalized.startsWith("content://")) null else "${normalized.trimEnd('/')}/"
+        synchronized(dismissedLock) {
+            val current = loadDismissedLocked(context)
+            if (current.removeAll { it == normalized || (prefix != null && it.startsWith(prefix)) }) {
+                saveDismissedLocked(context, current)
+            }
+        }
+    }
+
+    private fun loadDismissedLocked(context: Context): MutableSet<String> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_DISMISSED, null) ?: return mutableSetOf()
+        return runCatching {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapTo(mutableSetOf()) { array.getString(it) }
+        }.getOrDefault(mutableSetOf())
+    }
+
+    private fun saveDismissedLocked(context: Context, dismissed: Set<String>) {
+        val array = JSONArray().apply { dismissed.forEach(::put) }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_DISMISSED, array.toString()).apply()
     }
 
     /** 不再扫描这个文件夹；已经加入游戏库的游戏保留。 */
@@ -137,7 +190,7 @@ object LibraryFolders {
 
     private fun scanBlocking(context: Context, viewModel: LibraryViewModel): ScanResult {
         val detector = EngineDetector()
-        val known = viewModel.games.value.map { StoragePaths.toFilePath(it.location) ?: it.location }.toMutableSet()
+        val known = viewModel.games.value.map { normalizeLocation(it.location) }.toMutableSet()
         val added = mutableListOf<String>()
         var unsupported = 0
         var needsPermission = false
@@ -145,8 +198,9 @@ object LibraryFolders {
         fun addIfGame(folder: File, name: String) {
             val relative = GameRoots.find(LocalFileTree(folder), maxDepth = 2, detector = detector) ?: return
             val dir = relative.fold(folder) { parent, part -> File(parent, part) }
-            if (dir.absolutePath in known) return
-            known += dir.absolutePath
+            val normalized = normalizeLocation(dir.absolutePath)
+            if (normalized in known || isDismissed(context, normalized)) return
+            known += normalized
             val tree = LocalFileTree(dir)
             val engine = detector.detect(tree)
             val game = viewModel.addGame(

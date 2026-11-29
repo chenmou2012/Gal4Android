@@ -163,20 +163,29 @@ public class XServer {
 
     public void injectPointerButtonPress(Pointer.Button buttonCode) {
         try (XLock lock = lock(Lockable.WINDOW_MANAGER, Lockable.INPUT_DEVICE)) {
-            pointer.setButton(buttonCode, true);
-
-            XInputExtension xInputExtension = getExtension(XInputExtension.class);
-            if (xInputExtension != null) xInputExtension.sendRawButtonState(buttonCode.code(), true);
+            sendButtonState(buttonCode, true);
         }
     }
 
     public void injectPointerButtonRelease(Pointer.Button buttonCode) {
         try (XLock lock = lock(Lockable.WINDOW_MANAGER, Lockable.INPUT_DEVICE)) {
-            pointer.setButton(buttonCode, false);
-
-            XInputExtension xInputExtension = getExtension(XInputExtension.class);
-            if (xInputExtension != null) xInputExtension.sendRawButtonState(buttonCode.code(), false);
+            sendButtonState(buttonCode, false);
         }
+    }
+
+    /** 一次锁内连续发出按下与抬起，省去 UI 线程 16ms 延迟释放，避免快速连点吞事件。 */
+    public void injectPointerClick(Pointer.Button buttonCode) {
+        try (XLock lock = lock(Lockable.WINDOW_MANAGER, Lockable.INPUT_DEVICE)) {
+            sendButtonState(buttonCode, true);
+            sendButtonState(buttonCode, false);
+        }
+    }
+
+    private void sendButtonState(Pointer.Button buttonCode, boolean pressed) {
+        pointer.setButton(buttonCode, pressed);
+
+        XInputExtension xInputExtension = getExtension(XInputExtension.class);
+        if (xInputExtension != null) xInputExtension.sendRawButtonState(buttonCode.code(), pressed);
     }
 
     public void injectKeyPress(XKeycode xKeycode) {

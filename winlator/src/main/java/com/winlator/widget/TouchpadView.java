@@ -339,8 +339,7 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
         }
         else if (!consumed && pointerButtonLeftEnabled) {
             moveCursorTo(finger);
-            xServer.injectPointerButtonPress(Pointer.Button.BUTTON_LEFT);
-            postDelayed(() -> xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT), CLICK_RELEASE_DELAY_MILLISECONDS);
+            xServer.injectPointerClick(Pointer.Button.BUTTON_LEFT);
         }
         return true;
     }

@@ -1,15 +1,16 @@
 package com.gal4mac.android
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 
 class MainActivity : ComponentActivity() {
     private val viewModel: LibraryViewModel by viewModels()
@@ -32,21 +33,23 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        ThemeSettings.init(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
-            Gal4AndroidTheme {
+            val themeMode by ThemeSettings.mode.collectAsState()
+            val darkTheme = themeMode.resolveDark()
+            LaunchedEffect(darkTheme) {
+                val scrim = AndroidColor.TRANSPARENT
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkTheme) SystemBarStyle.dark(scrim) else SystemBarStyle.light(scrim, scrim),
+                    navigationBarStyle = if (darkTheme) SystemBarStyle.dark(scrim) else SystemBarStyle.light(scrim, scrim),
+                )
+            }
+            Gal4AndroidTheme(darkTheme = darkTheme) {
                 AppRoot()
             }
         }
         handleRuntimeResult(intent)
-        // 只在前台时打开系统安装确认界面；在后台收到的确认请求，等回到前台再打开。
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                RunnerInstaller.pendingConfirmation.collect { pending ->
-                    if (pending != null) RunnerInstaller.takeConfirmation()?.let(::startActivity)
-                }
-            }
-        }
     }
 }

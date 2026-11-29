@@ -8,9 +8,18 @@ import kotlinx.serialization.json.JsonPrimitive
  * 键名与 Winlator 的 Container.loadData 一致，只在容器第一次创建时使用。
  */
 object RuntimeProfile {
+    /**
+     * Box64 的持久翻译缓存（DynaCache）：x86 代码翻译成 ARM 后存到磁盘，下次启动直接用，
+     * 减少“第一次走到某段代码”时的卡顿（只对 64 位代码生效，32 位游戏本身不缓存，Wine 的部分仍然受益）。
+     * 用默认目录 $HOME/.cache/box64（容器 home 下，启动前由运行时创建）；Winlator 不做路径映射，
+     * 不能写成 /home/xuser/... 这样的容器内路径。
+     */
+    const val BOX64_CACHE_ENV_VARS = "BOX64_DYNACACHE=1"
+
     /** Winlator 11.2 的默认环境变量（Container.DEFAULT_ENV_VARS），在此基础上追加。 */
     private const val BASE_ENV_VARS = "ZINK_DESCRIPTORS=lazy ZINK_DEBUG=compact MESA_SHADER_CACHE_DISABLE=false " +
-        "MESA_SHADER_CACHE_MAX_SIZE=512MB mesa_glthread=true WINEESYNC=1 TU_DEBUG=noconform"
+        "MESA_SHADER_CACHE_MAX_SIZE=512MB mesa_glthread=true WINEESYNC=1 TU_DEBUG=noconform " + BOX64_CACHE_ENV_VARS
+
 
     /** 每个游戏一个容器，名字里带游戏 ID，避免同名游戏共用存档和设置。 */
     fun containerName(game: Game): String = "Gal4Android ${game.name} [${game.id.take(8)}]"

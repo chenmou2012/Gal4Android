@@ -11,39 +11,44 @@ private data class LibraryFile(val version: Int = 1, val games: List<Game> = emp
 class LibraryStore(storageDirectory: File) {
     private val file = File(storageDirectory, "library.json")
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
+    private val lock = Any()
 
-    var games: List<Game> = load()
-        private set
+    private var _games: List<Game> = load()
+    val games: List<Game>
+        get() = synchronized(lock) { _games }
 
     /** 同一位置重复导入时只更新检测结果（引擎、主程序），保留用户数据：名字、游玩记录、各项设置。 */
-    fun upsert(game: Game): Game {
-        val existing = games.firstOrNull { it.location == game.location }
+    fun upsert(game: Game): Game = synchronized(lock) {
+        val existing = _games.firstOrNull { it.location == game.location }
         val merged = existing?.copy(engine = game.engine, executable = game.executable) ?: game
-        games = games.filterNot { it.id == merged.id } + merged
-        save()
-        return merged
+        _games = _games.filterNot { it.id == merged.id } + merged
+        saveLocked(_games)
+        merged
     }
 
-    fun update(id: String, transform: (Game) -> Game) {
-        games = games.map { if (it.id == id) transform(it) else it }
-        save()
+    fun update(id: String, transform: (Game) -> Game) = synchronized(lock) {
+        _games = _games.map { if (it.id == id) transform(it) else it }
+        saveLocked(_games)
     }
 
-    fun remove(id: String) {
-        games = games.filterNot { it.id == id }
-        save()
+    fun remove(id: String) = synchronized(lock) {
+        _games = _games.filterNot { it.id == id }
+        saveLocked(_games)
     }
 
     private fun load(): List<Game> =
         if (file.exists()) json.decodeFromString<LibraryFile>(file.readText()).games else emptyList()
 
-    private fun save() {
+    private fun saveLocked(snapshot: List<Game>) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(json.encodeToString(LibraryFile.serializer(), LibraryFile(games = games)))
+        tmp.writeText(json.encodeToString(LibraryFile.serializer(), LibraryFile(games = snapshot)))
         if (!tmp.renameTo(file)) {
             file.delete()
-            tmp.renameTo(file)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
         }
     }
 }

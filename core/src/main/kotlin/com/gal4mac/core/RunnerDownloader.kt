@@ -68,8 +68,12 @@ object RunnerDownloader {
                     else -> throw IOException("HTTP $code")
                 }
             }
-            val total = if (offset > 0) offset + connection.contentLengthLong else
-                connection.contentLengthLong.takeIf { it > 0 } ?: download.sizeBytes
+            val contentLength = connection.contentLengthLong
+            val total = if (offset > 0) {
+                if (contentLength >= 0) offset + contentLength else maxOf(download.sizeBytes, offset, 1L)
+            } else {
+                contentLength.takeIf { it > 0 } ?: maxOf(download.sizeBytes, 1L)
+            }
             connection.getInputStream().use { input ->
                 java.io.FileOutputStream(partial, offset > 0).buffered(256 * 1024).use { output ->
                     val buffer = ByteArray(64 * 1024)
@@ -80,7 +84,7 @@ object RunnerDownloader {
                         if (read < 0) break
                         output.write(buffer, 0, read)
                         downloaded += read
-                        onProgress(downloaded, total)
+                        onProgress(downloaded, maxOf(total, downloaded))
                     }
                 }
             }

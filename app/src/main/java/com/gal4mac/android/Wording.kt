@@ -4,15 +4,11 @@ import com.gal4mac.core.Runner
 import com.gal4mac.core.RunnerResolver
 import java.util.Calendar
 
-/** 给普通用户看的运行方式名称，不出现 Wine、WebView 等技术词。 */
+/** 给用户看的内置运行方式名称。 */
 fun runnerLabel(runner: Runner, recommended: Boolean): String {
     val name = when (runner) {
-        RunnerResolver.RUNTIME -> "内置运行环境"
+        RunnerResolver.RUNTIME -> "内置 Winlator"
         RunnerResolver.TYRANO_WEBVIEW -> "内置网页播放器"
-        RunnerResolver.WINLATOR -> "Winlator 应用"
-        RunnerResolver.KIRIKIROID2 -> "Kirikiroid2 应用"
-        RunnerResolver.JOIPLAY -> "JoiPlay 应用"
-        RunnerResolver.ONSCRIPTER -> "ONScripter 应用"
         else -> runner.displayName
     }
     return if (recommended) "$name（推荐）" else name

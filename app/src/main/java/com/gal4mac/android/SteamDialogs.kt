@@ -1,26 +1,30 @@
 package com.gal4mac.android
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -68,7 +72,7 @@ private fun steamErrorText(error: Throwable): String = when (error) {
     is SteamNotSignedInException -> "Steam 登录已失效，请重新登录。"
     is SteamPageChangedException -> "Steam 页面有变化，暂时无法读取云存档。"
     is java.net.SocketTimeoutException, is java.net.UnknownHostException, is java.net.ConnectException ->
-        "连不上 Steam。国内网络访问 Steam 可能不稳定，请稍后重试，或打开网络加速后再试"
+        "连不上 Steam。国内网络访问可能不稳定，请稍后重试或开启加速后再试"
     is IOException -> "无法连接 Steam，请检查网络后重试"
     else -> "Steam 暂时没有响应，请稍后再试"
 }
@@ -77,10 +81,11 @@ private fun steamErrorText(error: Throwable): String = when (error) {
 // 匹配 Steam 游戏
 // ---------------------------------------------------------------------------------------------
 
-/** 匹配 Steam 游戏：关联后使用 Steam 的封面，并可以下载云存档。 */
+/** 匹配 Steam 游戏：关联后自动更新封面与作品详情，并可下载云存档。 */
 @Composable
 fun SteamMatchDialog(game: Game, viewModel: LibraryViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val palette = LocalAppPalette.current
     val scope = rememberCoroutineScope()
     val games by viewModel.games.collectAsState()
     val current = games.firstOrNull { it.id == game.id } ?: game
@@ -115,7 +120,7 @@ fun SteamMatchDialog(game: Game, viewModel: LibraryViewModel, onDismiss: () -> U
                 if (token != searchToken) return@launch
                 results = found
                 if (autoSelect) selected = found.firstOrNull()?.takeIf { it.score >= 0.9 }
-                if (found.isEmpty()) message = "没有找到这个游戏，换个名字试试（例如日文或英文原名）"
+                if (found.isEmpty()) message = "没有找到相关作品，可换日文或英文原名试试"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -141,7 +146,7 @@ fun SteamMatchDialog(game: Game, viewModel: LibraryViewModel, onDismiss: () -> U
                 }
             }
             viewModel.showMessage(
-                if (posterUpdated) "已关联《${result.name}》，封面已更新" else "已关联《${result.name}》（暂时没能下载封面）",
+                if (posterUpdated) "已关联《${result.name}》，封面已更新" else "已关联《${result.name}》（封面下载失败）",
             )
             applying = false
             onDismiss()
@@ -150,93 +155,104 @@ fun SteamMatchDialog(game: Game, viewModel: LibraryViewModel, onDismiss: () -> U
 
     LaunchedEffect(Unit) { search(autoSelect = true) }
 
-    AlertDialog(
+    ConsoleDialog(
         onDismissRequest = { if (!applying) onDismiss() },
-        icon = { Icon(Icons.Default.Search, contentDescription = null) },
-        title = { Text("匹配 Steam 游戏") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    "找到《${current.name}》对应的 Steam 游戏，就能用上 Steam 的封面，还能下载云存档。",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                current.steamAppId?.let { appId ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "已关联：" + (linkedName?.let { "《$it》" } ?: "Steam 游戏 $appId"),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(enabled = !applying, onClick = {
-                                viewModel.updateGame(current) { it.copy(steamAppId = null) }
-                                // 用户手动取消的，不要再被自动匹配关联回去。
-                                SteamAutoMatch.markTried(context, current, tried = true)
-                                viewModel.showMessage("已取消关联 Steam 游戏")
-                            }) { Text("取消关联") }
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it.replace('\n', ' ') },
-                    label = { Text("游戏名称") },
-                    singleLine = true,
-                    enabled = !applying,
-                    trailingIcon = {
-                        IconButton(onClick = { search() }, enabled = !applying) {
-                            Icon(Icons.Default.Search, contentDescription = "搜索")
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { search() }),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                when {
-                    applying -> BusyRow("正在关联并下载封面…")
-                    searching -> BusyRow("正在搜索 Steam…")
-                    message != null -> Text(
-                        message!!,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
+        dismissible = !applying,
+        title = "匹配 Steam 作品",
+        subtitle = current.name,
+        icon = AppIcons.Language,
+        iconTint = MaterialTheme.colorScheme.secondary,
+        buttons = {
+            TextButton(onClick = onDismiss, enabled = !applying) { Text("取消") }
+            Spacer(Modifier.width(6.dp))
+            Button(
+                onClick = { selected?.let(::apply) },
+                enabled = selected != null && !applying && !searching,
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("确认关联")
+            }
+        },
+    ) {
+        current.steamAppId?.let { appId ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "当前：" + (linkedName?.let { "《$it》" } ?: "App #$appId"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                }
-                if (!searching && results.isNotEmpty()) {
-                    LazyColumn(
-                        Modifier.heightIn(max = 300.dp).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    TextButton(
+                        enabled = !applying,
+                        onClick = {
+                            viewModel.updateGame(current) { it.copy(steamAppId = null) }
+                            SteamAutoMatch.markTried(context, current, tried = true)
+                            viewModel.showMessage("已取消关联 Steam 游戏")
+                        },
                     ) {
-                        items(results, key = { it.appId }) { result ->
-                            SearchResultRow(
-                                result = result,
-                                selected = selected?.appId == result.appId,
-                                linked = current.steamAppId == result.appId,
-                                enabled = !applying,
-                                onClick = { selected = result },
-                            )
-                        }
+                        Text("解绑")
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { selected?.let(::apply) },
-                enabled = selected != null && !applying && !searching,
-            ) { Text("关联") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !applying) { Text("取消") } },
-    )
+        }
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it.replace('\n', ' ') },
+            label = { Text("搜索作品名称") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            enabled = !applying,
+            trailingIcon = {
+                IconButton(onClick = { search() }, enabled = !applying) {
+                    Icon(Icons.Default.Search, contentDescription = "搜索")
+                }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { search() }),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        when {
+            applying -> BusyIndicatorRow("正在关联并下载高清封面…")
+            searching -> BusyIndicatorRow("正在搜索 Steam 商店…")
+            message != null -> Text(
+                text = message.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.danger,
+            )
+        }
+
+        if (!searching && results.isNotEmpty()) {
+            LazyColumn(
+                modifier = Modifier
+                    .heightIn(max = 260.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(results, key = { it.appId }) { result ->
+                    SearchResultRow(
+                        result = result,
+                        selected = selected?.appId == result.appId,
+                        linked = current.steamAppId == result.appId,
+                        enabled = !applying,
+                        onClick = { selected = result },
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -247,50 +263,64 @@ private fun SearchResultRow(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val palette = LocalAppPalette.current
     val thumbnail by produceState<Bitmap?>(null, result.thumbnailUrl) {
         value = result.thumbnailUrl?.let { SteamMetadata.loadImage(it, maxWidth = 240) }
     }
-    Row(
-        Modifier
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f) else palette.glassBorder,
+        ),
+        modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
-            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest)
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
     ) {
-        Box(
-            Modifier
-                .size(width = 96.dp, height = 36.dp)
-                .clip(MaterialTheme.shapes.extraSmall)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+        Row(
+            modifier = Modifier.padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            thumbnail?.let {
-                Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(96.dp, 36.dp))
+            Box(
+                modifier = Modifier
+                    .size(width = 88.dp, height = 34.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            ) {
+                thumbnail?.let {
+                    Image(
+                        bitmap = it.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(88.dp, 34.dp),
+                    )
+                }
             }
-        }
-        Column(Modifier.weight(1f)) {
-            Text(
-                result.name,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (linked) {
-                Text("当前关联", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = result.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (linked) {
+                    Text(
+                        text = "当前关联",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
             }
+            RadioButton(selected = selected, onClick = null, enabled = enabled)
         }
-        RadioButton(selected = selected, onClick = null, enabled = enabled)
-    }
-}
-
-@Composable
-private fun BusyRow(text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        Text(text, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -306,13 +336,14 @@ private sealed interface CloudStep {
     data class Downloading(val done: Int, val total: Int) : CloudStep
     data object Importing : CloudStep
     data class Finished(val summary: String, val warning: String?) : CloudStep
-    data class Failed(val message: String, val needLogin: Boolean = false) : CloudStep
+    data class Failed(val message: String) : CloudStep
 }
 
 /** 从 Steam 云端下载存档，导入到游戏的存档目录。 */
 @Composable
 fun SteamCloudDialog(game: Game, viewModel: LibraryViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val palette = LocalAppPalette.current
     val scope = rememberCoroutineScope()
     val appId = game.steamAppId
     var step by remember { mutableStateOf<CloudStep>(CloudStep.CheckingLogin) }
@@ -329,28 +360,40 @@ fun SteamCloudDialog(game: Game, viewModel: LibraryViewModel, onDismiss: () -> U
     }
 
     if (appId == null) {
-        AlertDialog(
+        ConsoleDialog(
             onDismissRequest = onDismiss,
-            icon = { Icon(AppIcons.CloudDownload, contentDescription = null) },
-            title = { Text("Steam 云存档") },
-            text = { Text("这个游戏还没有关联 Steam 游戏。请先在游戏菜单里选「匹配 Steam 游戏」。") },
-            confirmButton = { TextButton(onClick = onDismiss) { Text("好") } },
-        )
+            title = "Steam 云存档",
+            icon = AppIcons.CloudDownload,
+            iconTint = MaterialTheme.colorScheme.secondary,
+            buttons = {
+                Button(onClick = onDismiss, shape = RoundedCornerShape(12.dp)) { Text("知道了") }
+            },
+        ) {
+            Text(
+                text = "此游戏尚未关联 Steam 作品。请先使用「Steam 作品关联」绑定对应条目。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         return
     }
 
-    // 打开时以及登录回来后：检查登录 → 读取云端文件列表和本地存档位置。
     LaunchedEffect(reload) {
         step = CloudStep.CheckingLogin
         when (SteamSession.refresh(context)) {
-            SteamLogin.Offline -> { step = CloudStep.Failed("无法连接 Steam，请检查网络"); return@LaunchedEffect }
-            !is SteamLogin.SignedIn -> { step = CloudStep.NeedLogin; return@LaunchedEffect }
+            SteamLogin.Offline -> {
+                step = CloudStep.Failed("无法连接 Steam，请检查网络")
+                return@LaunchedEffect
+            }
+            !is SteamLogin.SignedIn -> {
+                step = CloudStep.NeedLogin
+                return@LaunchedEffect
+            }
             else -> {}
         }
         step = CloudStep.Listing
         step = try {
             coroutineScope {
-                // 还没有存档目录时（没玩过或没存过档），用按引擎推测的默认位置，导入时会自动创建。
                 val locations = async(Dispatchers.IO) {
                     runCatching { Saves.locate(context, game).ifEmpty { listOfNotNull(Saves.defaultTarget(context, game)) } }
                         .getOrDefault(emptyList())
@@ -372,7 +415,6 @@ fun SteamCloudDialog(game: Game, viewModel: LibraryViewModel, onDismiss: () -> U
     fun startDownload(files: List<SteamCloudFile>, location: SaveLocation) {
         job = scope.launch {
             try {
-                // 云端不同目录里可能有同名文件，导入到同一个目录时只保留第一个。
                 val unique = files.distinctBy { it.name.lowercase() }
                 val skipped = files.size - unique.size
                 val downloaded = SteamSession.download(context, appId, unique) { done, total ->
@@ -388,12 +430,12 @@ fun SteamCloudDialog(game: Game, viewModel: LibraryViewModel, onDismiss: () -> U
                 }
                 val warnings = buildList {
                     if (downloaded.failed.isNotEmpty()) add("${downloaded.failed.size} 个文件下载失败：" + downloaded.failed.take(5).joinToString("、"))
-                    if (skipped > 0) add("云端有 $skipped 个同名文件，已跳过")
+                    if (skipped > 0) add("云端存在 $skipped 个重名文件，已自动跳过")
                 }
                 step = CloudStep.Finished(
                     summary = buildString {
-                        append("已导入 ${result.imported} 个存档文件到「${location.label}」。")
-                        result.backupDirectory?.let { append("\n原来的同名存档已备份到：${it.path}") }
+                        append("已导入 ${result.imported} 个存档文件至「${location.label}」。")
+                        result.backupDirectory?.let { append("\n同名旧存档已自动备份至：${it.path}") }
                     },
                     warning = warnings.joinToString("\n").ifEmpty { null },
                 )
@@ -413,80 +455,92 @@ fun SteamCloudDialog(game: Game, viewModel: LibraryViewModel, onDismiss: () -> U
     }
 
     val busy = step is CloudStep.Downloading || step is CloudStep.Importing
-    AlertDialog(
+    ConsoleDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        icon = { Icon(AppIcons.CloudDownload, contentDescription = null) },
-        title = { Text("Steam 云存档") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                when (val s = step) {
-                    CloudStep.CheckingLogin -> BusyRow("正在检查 Steam 登录…")
-                    CloudStep.Listing -> BusyRow("正在读取云存档列表…")
-                    CloudStep.NeedLogin -> {
-                        Text("需要先登录 Steam 账户，才能下载《${game.name}》的云存档。")
-                        Hint("登录在 Steam 官方网页上进行，登录信息只保存在这台设备上。也可以在「设置」里登录。")
-                    }
-                    is CloudStep.Failed -> Text(s.message, color = MaterialTheme.colorScheme.error)
-                    is CloudStep.Ready -> CloudReady(s, target, onTarget = { target = it })
-                    is CloudStep.Downloading -> {
-                        Text("正在下载 ${s.done} / ${s.total}", style = MaterialTheme.typography.titleSmall)
-                        LinearProgressIndicator(
-                            progress = { if (s.total > 0) s.done.toFloat() / s.total else 0f },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    CloudStep.Importing -> BusyRow("正在导入存档…")
-                    is CloudStep.Finished -> {
-                        Text(s.summary)
-                        s.warning?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            when (val s = step) {
-                CloudStep.NeedLogin -> TextButton(onClick = login) { Text("去登录") }
-                is CloudStep.Failed -> TextButton(onClick = { reload++ }) { Text("重试") }
-                is CloudStep.Ready -> {
-                    val location = target
-                    TextButton(
-                        onClick = { if (location != null) startDownload(s.files, location) },
-                        enabled = s.files.isNotEmpty() && location != null,
-                    ) { Text("下载并导入") }
-                }
-                is CloudStep.Finished -> TextButton(onClick = onDismiss) { Text("完成") }
-                else -> {}
-            }
-        },
-        dismissButton = {
+        dismissible = !busy,
+        title = "Steam 云存档",
+        subtitle = game.name,
+        icon = AppIcons.CloudDownload,
+        iconTint = MaterialTheme.colorScheme.secondary,
+        buttons = {
             if (step !is CloudStep.Finished) {
                 TextButton(onClick = {
                     job?.cancel()
                     onDismiss()
                 }) { Text("取消") }
+                Spacer(Modifier.width(6.dp))
+            }
+            when (val s = step) {
+                CloudStep.NeedLogin -> Button(onClick = login, shape = RoundedCornerShape(12.dp)) { Text("前往登录") }
+                is CloudStep.Failed -> Button(onClick = { reload++ }, shape = RoundedCornerShape(12.dp)) { Text("重试") }
+                is CloudStep.Ready -> {
+                    val location = target
+                    Button(
+                        onClick = { if (location != null) startDownload(s.files, location) },
+                        enabled = s.files.isNotEmpty() && location != null,
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("下载并导入") }
+                }
+
+                is CloudStep.Finished -> Button(onClick = onDismiss, shape = RoundedCornerShape(12.dp)) { Text("完成") }
+                else -> {}
             }
         },
-    )
+    ) {
+        when (val s = step) {
+            CloudStep.CheckingLogin -> BusyIndicatorRow("正在验证 Steam 会话…")
+            CloudStep.Listing -> BusyIndicatorRow("正在读取云存档列表…")
+            CloudStep.NeedLogin -> {
+                Text("需要先登录 Steam 账户，才能拉取《${game.name}》的云端存档。", style = MaterialTheme.typography.bodyMedium)
+                ConsoleHint("登录在 Steam 官方页面完成，Cookie 仅保留在这台设备中。")
+            }
+
+            is CloudStep.Failed -> ConsoleHint(s.message, isWarning = true)
+            is CloudStep.Ready -> CloudReady(s, target, onTarget = { target = it })
+            is CloudStep.Downloading -> {
+                Text("正在下载 ${s.done} / ${s.total}", style = MaterialTheme.typography.titleSmall)
+                LinearProgressIndicator(
+                    progress = { if (s.total > 0) s.done.toFloat() / s.total else 0f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(CircleShape),
+                )
+            }
+
+            CloudStep.Importing -> BusyIndicatorRow("正在写入本地存档目录…")
+            is CloudStep.Finished -> {
+                Text(s.summary, style = MaterialTheme.typography.bodyMedium)
+                s.warning?.let { ConsoleHint(it, isWarning = true) }
+            }
+        }
+    }
 }
 
 @Composable
 private fun CloudReady(step: CloudStep.Ready, target: SaveLocation?, onTarget: (SaveLocation) -> Unit) {
+    val palette = LocalAppPalette.current
     if (step.files.isEmpty()) {
-        Text("Steam 云端没有这个游戏的存档。")
-        Hint("如果你在电脑上玩过，请确认 Steam 云同步已开启，并且用的是同一个 Steam 账户。")
+        Text("Steam 云端没有这款游戏的存档文件。", style = MaterialTheme.typography.bodyMedium)
+        ConsoleHint("如曾在电脑上游玩过，请确认电脑端 Steam 云同步已完成上传。")
         return
     }
-    Text("云端有 ${step.files.size} 个存档文件", style = MaterialTheme.typography.titleSmall)
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        LazyColumn(Modifier.heightIn(max = 150.dp).padding(vertical = 6.dp)) {
+
+    Text("云端共有 ${step.files.size} 个存档文件", style = MaterialTheme.typography.titleSmall)
+    ConsolePanel(shape = RoundedCornerShape(14.dp)) {
+        LazyColumn(
+            modifier = Modifier
+                .heightIn(max = 150.dp)
+                .padding(vertical = 8.dp),
+        ) {
             items(step.files) { file ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
                     Text(
-                        file.path,
+                        text = file.path,
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.MiddleEllipsis,
@@ -494,7 +548,7 @@ private fun CloudReady(step: CloudStep.Ready, target: SaveLocation?, onTarget: (
                     )
                     if (file.sizeText.isNotEmpty()) {
                         Text(
-                            file.sizeText,
+                            text = file.sizeText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 8.dp),
@@ -504,39 +558,46 @@ private fun CloudReady(step: CloudStep.Ready, target: SaveLocation?, onTarget: (
             }
         }
     }
+
     if (step.locations.isEmpty()) {
-        Text("没有找到这个游戏的存档位置，先运行一次游戏再试", color = MaterialTheme.colorScheme.error)
+        ConsoleHint("还没有找到可写入的存档路径，请先运行一次游戏后再试。", isWarning = true)
         return
     }
-    Text("导入到", style = MaterialTheme.typography.titleSmall)
-    Column {
+
+    Text("导入目标位置", style = MaterialTheme.typography.titleSmall)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         step.locations.forEach { location ->
-            Row(
-                Modifier
+            val selected = location == target
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (selected) MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(
+                    1.dp,
+                    if (selected) MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f) else palette.glassBorder,
+                ),
+                modifier = Modifier
                     .fillMaxWidth()
-                    .clip(MaterialTheme.shapes.small)
-                    .selectable(selected = location == target, role = Role.RadioButton, onClick = { onTarget(location) })
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .selectable(selected = selected, role = Role.RadioButton, onClick = { onTarget(location) }),
             ) {
-                RadioButton(selected = location == target, onClick = null, modifier = Modifier.padding(horizontal = 8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(location.label, style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        location.directory.path,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.MiddleEllipsis,
-                    )
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = selected, onClick = null)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(location.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = location.directory.path,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.MiddleEllipsis,
+                        )
+                    }
                 }
             }
         }
     }
-    Hint("同名的本地存档会先备份，不会丢失。")
-}
-
-@Composable
-private fun Hint(text: String) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    ConsoleHint("同名的本地现有存档会在导入前先自动备份。")
 }

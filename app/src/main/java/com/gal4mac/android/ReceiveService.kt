@@ -80,6 +80,7 @@ class ReceiveService : Service() {
     }
 
     override fun onDestroy() {
+        ReceiveHub.cancelPending()
         discovery?.close()
         receiver?.close()
         multicastLock?.takeIf { it.isHeld }?.release()

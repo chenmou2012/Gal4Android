@@ -22,8 +22,9 @@
 extern const native_handle_t* _Nullable AHardwareBuffer_getNativeHandle(const AHardwareBuffer* _Nonnull buffer);
 
 int AHardwareBuffer_getFd(AHardwareBuffer* hardwareBuffer) {
+    if (!hardwareBuffer) return -1;
     const native_handle_t* nativeHandle = AHardwareBuffer_getNativeHandle(hardwareBuffer);
-    return nativeHandle->numFds > 0 ? nativeHandle->data[0] : -1;
+    return (nativeHandle && nativeHandle->numFds > 0) ? nativeHandle->data[0] : -1;
 }
 
 EGLImageKHR createImageKHR(AHardwareBuffer* hardwareBuffer, int textureId) {
@@ -46,15 +47,22 @@ EGLImageKHR createImageKHR(AHardwareBuffer* hardwareBuffer, int textureId) {
 }
 
 AHardwareBuffer* createHardwareBuffer(int width, int height, bool cpuAccess, bool useHALPixelFormatBGRA8888) {
+    if (width <= 0 || height <= 0) return NULL;
+    uint64_t baseUsage = cpuAccess ? AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN : AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+
     AHardwareBuffer_Desc buffDesc = {0};
     buffDesc.width = width;
     buffDesc.height = height;
     buffDesc.layers = 1;
-    buffDesc.usage = cpuAccess ? AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN : AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+    buffDesc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | baseUsage;
     buffDesc.format = useHALPixelFormatBGRA8888 ? HAL_PIXEL_FORMAT_BGRA_8888 : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
 
     AHardwareBuffer* hardwareBuffer = NULL;
-    AHardwareBuffer_allocate(&buffDesc, &hardwareBuffer);
+    if (AHardwareBuffer_allocate(&buffDesc, &hardwareBuffer) != 0 || !hardwareBuffer) {
+        hardwareBuffer = NULL;
+        buffDesc.usage = baseUsage;
+        AHardwareBuffer_allocate(&buffDesc, &hardwareBuffer);
+    }
 
     return hardwareBuffer;
 }
@@ -104,8 +112,11 @@ JNIEXPORT jobject JNICALL
 Java_com_winlator_renderer_GPUImage_lockHardwareBuffer(JNIEnv *env, jclass obj,
                                                        jlong hardwareBufferPtr) {
     AHardwareBuffer* hardwareBuffer = (AHardwareBuffer*)hardwareBufferPtr;
-    void *virtualAddr;
-    AHardwareBuffer_lock(hardwareBuffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &virtualAddr);
+    if (!hardwareBuffer) return NULL;
+    void *virtualAddr = NULL;
+    if (AHardwareBuffer_lock(hardwareBuffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &virtualAddr) != 0 || !virtualAddr) {
+        return NULL;
+    }
 
     AHardwareBuffer_Desc buffDesc = {0};
     AHardwareBuffer_describe(hardwareBuffer, &buffDesc);

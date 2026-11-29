@@ -95,36 +95,38 @@ object SteamSession {
      * 必要时用一个隐藏的 WebView 让 Steam 刷新登录令牌。
      */
     suspend fun refresh(context: Context): SteamLogin = checkLock.withLock {
-        val app = context.applicationContext
-        _state.value = SteamLogin.Checking
-        val result = try {
-            ensureCookieManager()
-            if (!hasLoginCookie()) {
-                SteamLogin.SignedOut
-            } else {
-                var page = fetchPage(ACCOUNT_URL)
-                if (page.loginRequired && refreshInWebView(app)) page = fetchPage(ACCOUNT_URL)
-                when {
-                    page.loginRequired -> SteamLogin.SignedOut
-                    page.isAccountPage -> SteamLogin.SignedIn(page.persona() ?: savedPersona(app))
-                    else -> SteamLogin.Offline
+        withContext(Dispatchers.IO) {
+            val app = context.applicationContext
+            _state.value = SteamLogin.Checking
+            val result = try {
+                ensureCookieManager()
+                if (!hasLoginCookie()) {
+                    SteamLogin.SignedOut
+                } else {
+                    var page = fetchPage(ACCOUNT_URL)
+                    if (page.loginRequired && refreshInWebView(app)) page = fetchPage(ACCOUNT_URL)
+                    when {
+                        page.loginRequired -> SteamLogin.SignedOut
+                        page.isAccountPage -> SteamLogin.SignedIn(page.persona() ?: savedPersona(app))
+                        else -> SteamLogin.Offline
+                    }
                 }
+            } catch (_: IOException) {
+                SteamLogin.Offline
+            } catch (e: CancellationException) {
+                _state.value = SteamLogin.Unknown
+                throw e
             }
-        } catch (_: IOException) {
-            SteamLogin.Offline
-        } catch (e: CancellationException) {
-            _state.value = SteamLogin.Unknown
-            throw e
+            val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            when (result) {
+                is SteamLogin.SignedIn -> result.persona?.let { prefs.putString("persona", it) }
+                SteamLogin.SignedOut -> prefs.remove("persona")
+                else -> {}
+            }
+            prefs.apply()
+            _state.value = result
+            result
         }
-        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        when (result) {
-            is SteamLogin.SignedIn -> result.persona?.let { prefs.putString("persona", it) }
-            SteamLogin.SignedOut -> prefs.remove("persona")
-            else -> {}
-        }
-        prefs.apply()
-        _state.value = result
-        result
     }
 
     /** 退出登录：删除 Steam 相关的 Cookie 和网页存储。 */

@@ -10,6 +10,9 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class LocalSendReceiverTest {
     private lateinit var root: File
@@ -129,5 +132,63 @@ class LocalSendReceiverTest {
     @Test fun secondSessionIsRejectedWhileBusy() {
         prepare("Game/a" to "x")
         assertEquals(409, prepare("Other/b" to "y").status)
+    }
+
+    @Test fun receivingMarkerExistsDuringSessionAndRemovedOnFinish() {
+        val session = tokens(prepare("Game/a" to "aaa", "Game/b" to "bbb"))
+        val marker = File(root, "Game/${LocalSendReceiver.RECEIVING_MARKER}")
+        assertTrue(marker.exists())
+
+        assertEquals(200, upload(session, "f0", "aaa").status)
+        assertTrue(marker.exists())
+
+        assertEquals(200, upload(session, "f1", "bbb").status)
+        assertFalse(marker.exists())
+    }
+
+    @Test fun concurrentPrepareWhileAwaitingApprovalReturns409Immediately() {
+        val enteredApprove = CountDownLatch(1)
+        val allowFinish = CountDownLatch(1)
+        var concurrentPort = 0
+        val firstStatus = AtomicInteger(-1)
+        val gated = LocalSendReceiver(
+            device = DeviceInfo(alias = "Phone", fingerprint = "gated"),
+            rootDir = Files.createTempDirectory("gal4android-ls-gated").toFile().apply { deleteOnExit() },
+            approve = {
+                enteredApprove.countDown()
+                allowFinish.await(5, TimeUnit.SECONDS)
+                true
+            },
+            listener = object : ReceiveListener {},
+            port = 0,
+        )
+        concurrentPort = gated.start()
+        try {
+            fun sendPrepare(name: String): Reply {
+                val metas = mapOf("f0" to FileMeta("f0", "$name/a", 1))
+                val body = protocolJson.encodeToString(PrepareUploadRequest.serializer(), PrepareUploadRequest(sender, metas)).toByteArray()
+                val c = URL("http://127.0.0.1:$concurrentPort/api/localsend/v2/prepare-upload").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.setFixedLengthStreamingMode(body.size)
+                c.outputStream.use { it.write(body) }
+                val stream = if (c.responseCode < 400) c.inputStream else c.errorStream
+                return Reply(c.responseCode, stream?.readBytes()?.decodeToString() ?: "")
+            }
+
+            val firstThread = Thread { firstStatus.set(sendPrepare("First").status) }
+            firstThread.start()
+            assertTrue(enteredApprove.await(5, TimeUnit.SECONDS))
+
+            val second = sendPrepare("Second")
+            assertEquals(409, second.status)
+
+            allowFinish.countDown()
+            firstThread.join(5000)
+            assertEquals(200, firstStatus.get())
+        } finally {
+            allowFinish.countDown()
+            gated.close()
+        }
     }
 }

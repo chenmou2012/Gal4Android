@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 按需下载并安装运行器。 -->
+    <!-- 联机封面、Steam 同步与下载导入。 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 局域网接收游戏文件（LocalSend 协议）。 -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -9,15 +9,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-
-    <!-- Android 11+ 需要声明才能检测外部运行器是否已安装。 -->
-    <queries>
-        <package android:name="org.tvp.kirikiri2_free_10309" />
-        <package android:name="cyou.joiplay.joiplay" />
-        <package android:name="com.onscripter.plus" />
-        <package android:name="com.winlator" />
-    </queries>
 
     <!-- 声明为游戏：部分厂商（如华为的游戏助手）会对游戏类应用做调度和频率上的优化。 -->
     <application
@@ -56,10 +47,6 @@
         <service
             android:name=".ReceiveService"
             android:foregroundServiceType="dataSync"
-            android:exported="false" />
-
-        <receiver
-            android:name=".RunnerInstaller$ResultReceiver"
             android:exported="false" />
     </application>
 </manifest>

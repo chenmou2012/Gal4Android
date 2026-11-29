@@ -1,12 +1,10 @@
 package com.gal4mac.core
 
-/** Android 上实际负责运行游戏的程序。 */
+/** Android 上实际负责运行游戏的内置程序。 */
 enum class RunnerKind {
     /** App 内置 WebView，直接运行 HTML5 游戏。 */
     BUILT_IN_WEBVIEW,
-    /** 引擎的原生 Android 解释器，性能和兼容性都好于 Wine。 */
-    NATIVE_INTERPRETER,
-    /** x86 转译 + Wine，运行 Windows 原版 exe。 */
+    /** 内置 Winlator / Wine，运行 Windows 原版 exe。 */
     WINE,
 }
 
@@ -14,11 +12,7 @@ data class Runner(
     val id: String,
     val displayName: String,
     val kind: RunnerKind,
-    /** 外部运行器的包名；内置运行器为 null。 */
-    val packageName: String?,
     val hint: String,
-    /** 可以按需下载的安装包；null 表示只能让用户自行安装。 */
-    val download: RunnerDownload? = null,
 )
 
 /**
@@ -41,62 +35,13 @@ data class RunnerDownload(
     fun isInstallable(deviceSdk: Int): Boolean = deviceSdk < 34 || targetSdk >= 23
 }
 
-// 上游 Release 没有提供校验值，这是 2026-10-04 首次下载时计算的结果。
-private const val KIRIKIROID2_SHA256 = "7df08d36726e8640cf1f78b0154d19f8a24ccb090be97b9ec7b9de2e55acba5a"
-
-/** 按引擎选择运行器。 */
+/** 按引擎选择内置运行器。 */
 object RunnerResolver {
     val TYRANO_WEBVIEW = Runner(
         id = "webview",
         displayName = "内置 WebView",
         kind = RunnerKind.BUILT_IN_WEBVIEW,
-        packageName = null,
         hint = "正在打开游戏…",
-    )
-    val KIRIKIROID2 = Runner(
-        id = "kirikiroid2",
-        displayName = "Kirikiroid2",
-        kind = RunnerKind.NATIVE_INTERPRETER,
-        packageName = "org.tvp.kirikiri2_free_10309",
-        hint = "已打开 Kirikiroid2，请在里面选择这个游戏的文件夹。少数游戏可能打不开，可以换回内置运行环境试试。",
-        download = RunnerDownload(
-            version = "1.3.9",
-            url = "https://github.com/zeas2/Kirikiroid2/releases/download/1.3.9/Kirikiroid2_1.3.9.apk",
-            sizeBytes = 32_304_636,
-            sha256 = KIRIKIROID2_SHA256,
-            source = "github.com/zeas2/Kirikiroid2",
-            // 清单里没有声明 targetSdkVersion，按 minSdkVersion 处理。
-            targetSdk = 11,
-        ),
-    )
-    val JOIPLAY = Runner(
-        id = "joiplay",
-        displayName = "JoiPlay",
-        kind = RunnerKind.NATIVE_INTERPRETER,
-        packageName = "cyou.joiplay.joiplay",
-        hint = "已打开 JoiPlay，请在里面添加这个游戏的文件夹（还需要装好 JoiPlay 的 Ren'Py 插件）。",
-    )
-    val ONSCRIPTER = Runner(
-        id = "onscripter",
-        displayName = "ONScripter",
-        kind = RunnerKind.NATIVE_INTERPRETER,
-        packageName = "com.onscripter.plus",
-        hint = "已打开 ONScripter，请在里面选择这个游戏的文件夹。",
-    )
-    val WINLATOR = Runner(
-        id = "winlator",
-        displayName = "Winlator",
-        kind = RunnerKind.WINE,
-        packageName = "com.winlator",
-        hint = "已在 Winlator 里打开游戏文件夹，点一下游戏程序就能开始玩。",
-        download = RunnerDownload(
-            version = "11.2",
-            url = "https://github.com/brunodev85/winlator/releases/download/v11.2.0/Winlator_11.2.apk",
-            sizeBytes = 157_549_075,
-            sha256 = "ea5c81bf0e5b90a6b9ccb8007121ab6738c8646a5a60b341ce0ac2b33f1d100a",
-            source = "github.com/brunodev85/winlator",
-            targetSdk = 28,
-        ),
     )
 
     /**
@@ -105,25 +50,21 @@ object RunnerResolver {
      */
     val RUNTIME = Runner(
         id = "runtime",
-        displayName = "内置 Wine",
+        displayName = "内置 Winlator",
         kind = RunnerKind.WINE,
-        packageName = null,
         hint = "正在启动游戏…",
     )
 
-    val all = listOf(RUNTIME, TYRANO_WEBVIEW, KIRIKIROID2, JOIPLAY, ONSCRIPTER, WINLATOR)
+    val all = listOf(RUNTIME, TYRANO_WEBVIEW)
 
     /**
-     * 候选运行器，第一个是默认项。所有能识别的引擎默认都走内置 Wine，
-     * 保持和 Mac 版一致的运行环境；原生解释器作为可手动切换的备选。
+     * 候选运行器，第一个是默认项。所有能识别的引擎默认都走内置 Winlator；
+     * 仅 TyranoScript 保留内置网页播放器作为备选，其余引擎全部统一走内置 Winlator。
      */
     fun candidates(engine: EngineType): List<Runner> = when (engine) {
         EngineType.UNKNOWN -> emptyList()
-        EngineType.TYRANO_SCRIPT -> listOf(RUNTIME, WINLATOR, TYRANO_WEBVIEW)
-        EngineType.KIRIKIRI -> listOf(RUNTIME, WINLATOR, KIRIKIROID2)
-        EngineType.RENPY -> listOf(RUNTIME, WINLATOR, JOIPLAY)
-        EngineType.NSCRIPTER -> listOf(RUNTIME, WINLATOR, ONSCRIPTER)
-        else -> listOf(RUNTIME, WINLATOR)
+        EngineType.TYRANO_SCRIPT -> listOf(RUNTIME, TYRANO_WEBVIEW)
+        else -> listOf(RUNTIME)
     }
 
     fun byId(id: String?): Runner? = all.firstOrNull { it.id == id }

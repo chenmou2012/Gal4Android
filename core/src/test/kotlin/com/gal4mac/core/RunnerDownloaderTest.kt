@@ -8,6 +8,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.net.ServerSocket
 import java.nio.file.Files
 
 class RunnerDownloaderTest {
@@ -56,5 +57,47 @@ class RunnerDownloaderTest {
         source.delete()
         assertTrue(RunnerDownloader.download(download(expected), out).exists())
         assertFalse(source.exists())
+    }
+
+    @Test fun resumeAtOffsetOneWithoutContentLengthNeverDividesByZero() {
+        val out = File(root, "out").apply { mkdirs() }
+        val partial = File(out, "runner.apk.part").apply { writeText("f") }
+        val expected = RunnerDownloader.sha256(source)
+        val totals = mutableListOf<Long>()
+
+        ServerSocket(0).use { server ->
+            val thread = Thread {
+                server.accept().use { client ->
+                    val reader = client.getInputStream().bufferedReader()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    client.getOutputStream().use { output ->
+                        output.write("HTTP/1.1 206 Partial Content\r\nConnection: close\r\n\r\nake apk".toByteArray())
+                    }
+                }
+            }
+            thread.start()
+            val file = RunnerDownloader.download(
+                RunnerDownload(
+                    version = "1",
+                    url = "http://127.0.0.1:${server.localPort}/runner.apk",
+                    sizeBytes = 0L,
+                    sha256 = expected,
+                    source = "test",
+                    targetSdk = 34,
+                ),
+                out,
+            ) { downloaded, total ->
+                assertTrue("total must remain positive, was $total", total > 0L)
+                assertTrue("total ($total) must be >= downloaded ($downloaded)", total >= downloaded)
+                totals += total
+            }
+            thread.join(5000)
+            assertEquals("fake apk", file.readText())
+            assertFalse(partial.exists())
+            assertTrue(totals.isNotEmpty())
+        }
     }
 }

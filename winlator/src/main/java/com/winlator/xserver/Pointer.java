@@ -69,8 +69,11 @@ public class Pointer {
     }
 
     public void setPosition(int x, int y) {
-        setX(x);
-        setY(y);
+        short nextX = (short)x;
+        short nextY = (short)y;
+        if (this.x == nextX && this.y == nextY) return;
+        setX(nextX);
+        setY(nextY);
         triggerOnPointerMove(this.x, this.y);
     }
 

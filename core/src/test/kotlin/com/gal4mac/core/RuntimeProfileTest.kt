@@ -16,7 +16,7 @@ class RuntimeProfileTest {
         executable = "SabbatOfTheWitch.exe",
     )
 
-    @Test fun twoDimensionalEnginesUseWineD3D() {
+    @Test fun twoDimensionalEnginesUseDxvk() {
         assertEquals("dxvk", RuntimeProfile.containerConfig(EngineType.KIRIKIRI)["dxwrapper"]!!.jsonPrimitive.content)
         assertEquals("dxvk", RuntimeProfile.containerConfig(EngineType.UNITY)["dxwrapper"]!!.jsonPrimitive.content)
     }

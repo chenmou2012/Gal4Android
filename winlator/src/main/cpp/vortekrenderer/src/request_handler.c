@@ -1954,7 +1954,8 @@ void vt_handle_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkContext* context) {
 
     VkSurfaceCapabilitiesKHR surfaceCapabilities = {0};
     surfaceCapabilities.minImageCount = getSurfaceMinImageCount();
-    surfaceCapabilities.maxImageCount = surfaceCapabilities.minImageCount == 1 ? 2 : 0;
+    // Gal4Android：多缓冲，最多 3 张（见 xwindow_swapchain.c）。
+    surfaceCapabilities.maxImageCount = 3;
     surfaceCapabilities.currentExtent = windowSize;
     surfaceCapabilities.minImageExtent = windowSize;
     surfaceCapabilities.maxImageExtent = windowSize;
@@ -1990,8 +1991,8 @@ void vt_handle_vkGetPhysicalDeviceSurfaceFormatsKHR(VkContext* context) {
 }
 
 void vt_handle_vkGetPhysicalDeviceSurfacePresentModesKHR(VkContext* context) {
-    static const VkPresentModeKHR supportedPresentModes[] = {VK_PRESENT_MODE_IMMEDIATE_KHR,
-                                                             VK_PRESENT_MODE_MAILBOX_KHR,
+    static const VkPresentModeKHR supportedPresentModes[] = {VK_PRESENT_MODE_MAILBOX_KHR,
+                                                             VK_PRESENT_MODE_IMMEDIATE_KHR,
                                                              VK_PRESENT_MODE_FIFO_KHR,
                                                              VK_PRESENT_MODE_FIFO_RELAXED_KHR};
     uint64_t physicalDeviceId;
@@ -2050,7 +2051,7 @@ void vt_handle_vkGetSwapchainImagesKHR(VkContext* context) {
     VkDevice device = VkObject_fromId(deviceId);
     XWindowSwapchain* swapchain = VkObject_fromId(swapchainId);
 
-    VkImage* swapchainImages = swapchainImageCount > 0 ? calloc(swapchain->imageCount, sizeof(XWindowSwapchain)) : NULL;
+    VkImage* swapchainImages = swapchainImageCount > 0 ? calloc(swapchain->imageCount, sizeof(VkImage)) : NULL;
     if (swapchainImages) {
         for (int i = 0; i < swapchain->imageCount; i++) {
             swapchainImages[i] = swapchain->images[i].image;
@@ -2089,7 +2090,8 @@ void vt_handle_vkQueuePresentKHR(VkContext* context) {
     vt_unserialize_VkPresentInfoKHR(&presentInfo, context->inputBuffer, &context->memoryPool);
 
     for (int i = 0; i < presentInfo.swapchainCount; i++) {
-        XWindowSwapchain_presentImage((XWindowSwapchain*)presentInfo.pSwapchains[i]);
+        XWindowSwapchain_presentImage((XWindowSwapchain*)presentInfo.pSwapchains[i], presentInfo.pImageIndices ? presentInfo.pImageIndices[i] : 0,
+                                      presentInfo.waitSemaphoreCount, presentInfo.pWaitSemaphores);
     }
 }
 

@@ -57,4 +57,8 @@ object ReceiveHub {
     fun answer(accept: Boolean) {
         pending?.complete(accept)
     }
+
+    fun cancelPending() {
+        pending?.complete(false)
+    }
 }

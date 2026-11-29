@@ -2,6 +2,7 @@ package com.winlator;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -13,11 +14,17 @@ import android.widget.Toast;
 
 import com.winlator.container.Container;
 import com.winlator.core.CPUAffinity;
+import com.winlator.box64.Box64Preset;
+import com.winlator.container.AudioDrivers;
 import com.winlator.container.ContainerManager;
 import com.winlator.container.DXWrappers;
 import com.winlator.core.CJKFonts;
+import com.winlator.core.KeyValueSet;
+import com.winlator.widget.FrameRating;
 import com.winlator.xenvironment.RootFS;
 import com.winlator.xenvironment.RootFSInstaller;
+
+import java.io.File;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -39,6 +46,7 @@ public class ExternalLaunchActivity extends Activity {
     public static final String EXTRA_EXEC_PATH = "gal4android.exec_path";
     /** Gal4Android 提供的 PendingIntent，启动失败或游戏退出时回调。 */
     public static final String EXTRA_CALLBACK = "gal4android.callback";
+    public static final String EXTRA_SHOW_FPS = "gal4android.show_fps";
     public static final String EXTRA_STARTED_AT = "gal4android.started_at";
     public static final String EXTRA_PLAY_SECONDS = "gal4android.play_seconds";
     public static final String EXTRA_ERROR = "gal4android.error";
@@ -67,8 +75,10 @@ public class ExternalLaunchActivity extends Activity {
         RootFS rootFS = RootFS.find(this);
         if (!rootFS.isValid() || rootFS.getVersion() < RootFSInstaller.LATEST_VERSION) {
             // 首次运行要解压 rootfs，这个流程在 MainActivity 里（同时申请存储权限）。
+            // 不触发 callback：否则 Gal4Android 会立刻被拉回前台，盖住 Winlator 的初始化界面。
+            Toast.makeText(this, "运行环境首次使用需要初始化，请等 Wine 运行环境初始化完成后再启动游戏", Toast.LENGTH_LONG).show();
             startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            fail("运行环境首次使用需要初始化，请等 Wine 运行环境初始化完成后再启动游戏");
+            finish();
             return;
         }
 
@@ -94,19 +104,18 @@ public class ExternalLaunchActivity extends Activity {
 
     private void prepareContainer() {
         ContainerManager manager = new ContainerManager(this);
-        for (Container container : manager.getContainers()) {
-            if (containerName.equals(container.getName())) {
-                if (CJKFonts.isInstalled(container.getRootDir())) launch(container);
-                else installFontsAndLaunch(container);
-                return;
-            }
+        Container existing = findContainer(manager);
+        if (existing != null) {
+            if (CJKFonts.isInstalled(existing.getRootDir())) launch(existing);
+            else installFontsAndLaunch(existing);
+            return;
         }
 
         JSONObject data;
         try {
             data = containerConfig != null ? new JSONObject(containerConfig) : new JSONObject();
             data.put("name", containerName);
-            String cores = CPUAffinity.getPerformanceCoreList();
+            String cores = CPUAffinity.getGameCoreList();
             if (cores != null) {
                 data.put("cpuList", cores);
                 data.put("cpuListWoW64", cores);
@@ -124,26 +133,102 @@ public class ExternalLaunchActivity extends Activity {
         });
     }
 
+    /** 按精确名称查找容器；游戏改名后按末尾的 `[id前缀]` 找回原容器并同步名称。 */
+    private Container findContainer(ContainerManager manager) {
+        Container matchedById = null;
+        int open = containerName.lastIndexOf('[');
+        String idSuffix = (open >= 0 && containerName.endsWith("]") && containerName.length() - open >= 10)
+            ? containerName.substring(open)
+            : null;
+        for (Container container : manager.getContainers()) {
+            String name = container.getName();
+            if (containerName.equals(name)) return container;
+            if (matchedById == null && idSuffix != null && name != null && name.endsWith(idSuffix)) {
+                matchedById = container;
+            }
+        }
+        if (matchedById != null) {
+            matchedById.setName(containerName);
+            matchedById.saveData();
+        }
+        return matchedById;
+    }
+
     /**
      * 游戏窗口出现时 Winlator 会按容器的核心列表设置游戏进程的亲和性，没设置时用全部核心，
      * 会把继承来的“只用性能核心”覆盖掉（见 {@link CPUAffinity}）。老容器在这里补上。
      */
     private void applyPerformanceCores(Container container) {
-        String cores = CPUAffinity.getPerformanceCoreList();
-        if (cores == null || container.getCPUList() != null) return;
-        container.setCPUList(cores);
-        container.setCPUListWoW64(cores);
+        String cores = CPUAffinity.getGameCoreList();
+        if (cores == null) return;
+        String current = container.getCPUList();
+        boolean migrated = "2".equals(container.getExtra("gal4androidCoreProfile"));
+        boolean shouldSet = current == null || (!migrated && current.equals(CPUAffinity.getPerformanceCoreList()));
+        if (!shouldSet && migrated) return;
+        if (shouldSet) {
+            container.setCPUList(cores);
+            container.setCPUListWoW64(cores);
+        }
+        container.putExtra("gal4androidCoreProfile", "2");
         container.saveData();
     }
 
     /**
-     * 早期版本给 2D 引擎用 WineD3D 创建了容器，实测 DXVK 帧率高约 1/3（见 core 的 RuntimeProfile），
-     * 这里迁移一次并做标记；之后用户在 Winlator 设置里手动改回 WineD3D 也不会再被改掉。
+     * 按 B 站教程（BV1im8KzzEzp，天玑/麒麟 + Winlator 10.1 的“容器 1”）统一调整一次图形和运行设置：
+     * DXVK 1.10.3、Vortek 图像缓存按内存大小（6G 2048、8G 4096、12G 8192）、PulseAudio、精简启动。
+     * 早期 WineD3D 容器也在这里改成 DXVK。
+     * 教程里另外两项在麒麟 9000 上实测会让游戏闪退，不采用：Box64 均衡模式（Intermediate，Wine 启动几秒后退出）
+     * 和自定义显卡 GT 750M（游戏进程启动后约 15 秒退出）；Box64 保持性能模式。第 3 版标记的容器套用过这两项，这里改回。
+     * 只做一次并做标记；之后用户在 Winlator 设置里手动改的不会再被改掉。
      */
-    private void migrateToDXVK(Container container) {
-        if (container.getExtra("gal4androidGraphicsProfile").equals("2")) return;
+    private void applyGraphicsProfile(Container container) {
+        String profile = container.getExtra("gal4androidGraphicsProfile");
+        if (profile.equals("4")) return;
         if (DXWrappers.WINED3D.equals(container.getDXWrapper())) container.setDXWrapper(DXWrappers.DXVK);
-        container.putExtra("gal4androidGraphicsProfile", "2");
+
+        KeyValueSet dxvk = new KeyValueSet(container.getDXWrapperConfig());
+        dxvk.put("version", "1.10.3");
+        dxvk.put("framerate", "0");
+        dxvk.put("maxDeviceMemory", "0");
+        dxvk.put("customDevice", ""); // 不伪装显卡（DXVKConfigDialog 只在值含“:”时才写入 dxvk.conf）
+        container.setDXWrapperConfig(dxvk.toString());
+
+        KeyValueSet vortek = new KeyValueSet(container.getGraphicsDriverConfig());
+        vortek.put("vkMaxVersion", "1.3");
+        vortek.put("imageCacheSize", String.valueOf(imageCacheSizeForMemory()));
+        container.setGraphicsDriverConfig(vortek.toString());
+
+        container.setAudioDriver(AudioDrivers.PULSEAUDIO);
+        if (profile.equals("3") || Box64Preset.INTERMEDIATE.equals(container.getBox64Preset())) {
+            container.setBox64Preset(Box64Preset.PERFORMANCE);
+        }
+        container.setStartupSelection(Container.STARTUP_SELECTION_ESSENTIAL);
+        container.putExtra("gal4androidGraphicsProfile", "4");
+        container.saveData();
+    }
+
+    /** 教程里的图像缓存大小：运行内存 6G 选 2048 MB，8G 选 4096 MB，12G 及以上选 8192 MB。 */
+    private int imageCacheSizeForMemory() {
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        ((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(info);
+        long gb = info.totalMem >> 30; // 系统报告的总内存比标称略小（8G 机型约 7.4G）
+        if (gb >= 10) return 8192;
+        if (gb >= 7) return 4096;
+        return 2048;
+    }
+
+    /**
+     * Box64 持久翻译缓存（与 core 的 RuntimeProfile.BOX64_CACHE_ENV_VARS 相同）。老容器补上环境变量；
+     * 默认目录 $HOME/.cache/box64 必须事先存在，否则 Box64 不会写缓存。
+     */
+    private void enableBox64Cache(Container container) {
+        new File(container.getRootDir(), ".cache/box64").mkdirs();
+        String envVars = container.getEnvVars();
+        // 早期版本写过 BOX64_DYNACACHE_FOLDER=/home/xuser/...：Winlator 不做路径映射，这个目录在安卓上不存在，去掉它用默认目录。
+        String cleaned = envVars.replaceAll("\\s*BOX64_DYNACACHE_FOLDER=\\S*", "").trim();
+        if (!cleaned.contains("BOX64_DYNACACHE=")) cleaned = (cleaned + " BOX64_DYNACACHE=1").trim();
+        if (cleaned.equals(envVars)) return;
+        container.setEnvVars(cleaned);
         container.saveData();
     }
 
@@ -156,9 +241,24 @@ public class ExternalLaunchActivity extends Activity {
         });
     }
 
+    private void applyFpsHudSetting(Container container) {
+        boolean showFps = getIntent().getBooleanExtra(EXTRA_SHOW_FPS, true);
+        byte currentMode = container.getHUDMode();
+        if (showFps && currentMode == FrameRating.Mode.DISABLED.ordinal()) {
+            container.setHUDMode((byte)FrameRating.Mode.SIMPLE.ordinal());
+            container.saveData();
+        }
+        else if (!showFps && currentMode != FrameRating.Mode.DISABLED.ordinal()) {
+            container.setHUDMode((byte)FrameRating.Mode.DISABLED.ordinal());
+            container.saveData();
+        }
+    }
+
     private void launch(Container container) {
         applyPerformanceCores(container);
-        migrateToDXVK(container);
+        applyGraphicsProfile(container);
+        enableBox64Cache(container);
+        applyFpsHudSetting(container);
         Intent intent = new Intent(this, XServerDisplayActivity.class);
         intent.putExtra("container_id", container.id);
         intent.putExtra("exec_path", execPath);

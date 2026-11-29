@@ -24,7 +24,7 @@ object Covers {
     private val imageExtensions = listOf("jpg", "jpeg", "png", "webp")
     private const val MAX_HEIGHT = 720
 
-    private val cache = LruCache<String, Bitmap>(24 * 1024 * 1024).also { }
+    private val cache = bitmapLruCache(24 * 1024 * 1024)
     private val _version = MutableStateFlow(0)
     /** 封面增删时递增，界面据此重新加载。 */
     val version: StateFlow<Int> = _version.asStateFlow()
@@ -66,7 +66,14 @@ object Covers {
         save(context, game) { file.inputStream() }
 
     fun remove(context: Context, game: Game) {
-        if (file(context, game).delete()) _version.value++
+        val target = file(context, game)
+        evict(target)
+        if (target.delete()) _version.value++
+    }
+
+    private fun evict(target: File) {
+        val prefix = "${target.path}@"
+        cache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { cache.remove(it) }
     }
 
     private fun save(context: Context, game: Game, open: () -> InputStream?): Boolean {
@@ -86,9 +93,24 @@ object Covers {
         }
         val target = file(context, game)
         val temp = File(target.path + ".tmp")
-        temp.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-        if (!temp.renameTo(target)) return false
+        try {
+            temp.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            if (!temp.renameTo(target)) {
+                target.delete()
+                if (!temp.renameTo(target)) return false
+            }
+        } finally {
+            temp.delete()
+            if (scaled !== decoded) decoded.recycle()
+            scaled.recycle()
+        }
+        evict(target)
         _version.value++
         return true
     }
 }
+
+internal fun bitmapLruCache(maxBytes: Int): LruCache<String, Bitmap> =
+    object : LruCache<String, Bitmap>(maxBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+    }

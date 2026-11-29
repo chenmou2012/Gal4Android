@@ -7,6 +7,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** 发送方想传过来的东西，交给用户确认。 */
 data class Offer(val senderAlias: String, val folderName: String, val fileCount: Int, val totalBytes: Long)
@@ -41,17 +42,25 @@ class LocalSendReceiver(
         /** fileId -> (元数据, 令牌, 目标文件) */
         val pending: ConcurrentHashMap<String, Triple<FileMeta, String, File>>,
     ) {
-        @Volatile var receivedBytes = 0L
+        val receivedBytes = AtomicLong(0L)
     }
 
     private val server = MiniHttpServer(port, ::handle)
     @Volatile private var session: Session? = null
+    @Volatile private var closed = false
+    private var approving = false
     private val lock = Any()
 
     /** @return 实际监听的端口。 */
     fun start(): Int = server.start()
 
-    override fun close() = server.close()
+    override fun close() {
+        synchronized(lock) {
+            closed = true
+            session = null
+        }
+        server.close()
+    }
 
     private fun handle(request: HttpRequest): HttpResponse {
         val route = request.path.removePrefix("/api/localsend/")
@@ -85,10 +94,13 @@ class LocalSendReceiver(
             meta to if (common != null) rel!!.substringAfter('/') else rel!!
         }
 
+        var todo: List<Pair<FileMeta, String>>
+        var offer: Offer
         synchronized(lock) {
-            if (session != null) return json(409, "{\"message\":\"正在接收另一个传输\"}")
+            if (closed) return json(503, "{\"message\":\"接收端已关闭\"}")
+            if (session != null || approving) return json(409, "{\"message\":\"正在接收另一个传输\"}")
 
-            val todo = entries.filter { (meta, rel) ->
+            todo = entries.filter { (meta, rel) ->
                 val target = File(folder, rel)
                 !(target.isFile && target.length() == meta.size)
             }
@@ -97,28 +109,51 @@ class LocalSendReceiver(
                 return json(507, "{\"message\":\"存储空间不足\"}")
             }
 
-            val offer = Offer(parsed.info.alias, folderName, entries.size, entries.sumOf { it.first.size })
-            // 确认期间发送方的请求会一直挂着，这是协议规定的行为。
-            if (!approve(offer)) return json(403, "{\"message\":\"已拒绝\"}")
-
-            if (todo.isEmpty()) {
-                listener.onFinished(folderName)
-                return HttpResponse(204)
-            }
-            val tokens = ConcurrentHashMap<String, Triple<FileMeta, String, File>>()
-            todo.forEach { (meta, rel) ->
-                tokens[meta.id] = Triple(meta, UUID.randomUUID().toString(), File(folder, rel))
-            }
-            val created = Session(UUID.randomUUID().toString(), folder, folderName, needed, tokens)
-            session = created
-            return json(
-                200,
-                protocolJson.encodeToString(
-                    PrepareUploadResponse.serializer(),
-                    PrepareUploadResponse(created.id, tokens.mapValues { it.value.second }),
-                ),
-            )
+            offer = Offer(parsed.info.alias, folderName, entries.size, entries.sumOf { it.first.size })
+            approving = true
         }
+
+        // 确认期间发送方的请求会一直挂着，这是协议规定的行为；不要持锁等待，避免阻塞 /cancel 或并发请求。
+        val accepted = try {
+            approve(offer)
+        } catch (_: Exception) {
+            false
+        }
+
+        val response: HttpResponse
+        var completedFolder: String? = null
+        synchronized(lock) {
+            approving = false
+            if (closed) {
+                return json(503, "{\"message\":\"接收端已关闭\"}")
+            }
+            if (!accepted) {
+                return json(403, "{\"message\":\"已拒绝\"}")
+            }
+            if (todo.isEmpty()) {
+                File(folder, RECEIVING_MARKER).delete()
+                completedFolder = folderName
+                response = HttpResponse(204)
+            } else {
+                folder.mkdirs()
+                File(folder, RECEIVING_MARKER).createNewFile()
+                val tokens = ConcurrentHashMap<String, Triple<FileMeta, String, File>>()
+                todo.forEach { (meta, rel) ->
+                    tokens[meta.id] = Triple(meta, UUID.randomUUID().toString(), File(folder, rel))
+                }
+                val created = Session(UUID.randomUUID().toString(), folder, folderName, offer.totalBytes.coerceAtMost(todo.sumOf { it.first.size }), tokens)
+                session = created
+                response = json(
+                    200,
+                    protocolJson.encodeToString(
+                        PrepareUploadResponse.serializer(),
+                        PrepareUploadResponse(created.id, tokens.mapValues { it.value.second }),
+                    ),
+                )
+            }
+        }
+        completedFolder?.let { listener.onFinished(it) }
+        return response
     }
 
     private fun upload(request: HttpRequest): HttpResponse {
@@ -138,8 +173,8 @@ class LocalSendReceiver(
                     val n = request.body.read(buffer)
                     if (n < 0) break
                     out.write(buffer, 0, n)
-                    current.receivedBytes += n
-                    listener.onProgress(current.receivedBytes, current.totalBytes, meta.fileName)
+                    val received = current.receivedBytes.addAndGet(n.toLong())
+                    listener.onProgress(received, current.totalBytes, meta.fileName)
                 }
             }
             if (part.length() != meta.size) {
@@ -152,20 +187,29 @@ class LocalSendReceiver(
             part.delete()
             throw e
         }
-        current.pending.remove(meta.id)
-        if (current.pending.isEmpty()) {
-            synchronized(lock) { session = null }
-            listener.onFinished(current.folderName)
+        current.pending.remove(meta.id, entry)
+        var finishedFolder: String? = null
+        synchronized(lock) {
+            if (session === current && current.pending.isEmpty()) {
+                session = null
+                File(current.folder, RECEIVING_MARKER).delete()
+                finishedFolder = current.folderName
+            }
         }
+        finishedFolder?.let { listener.onFinished(it) }
         return HttpResponse(200)
     }
 
     private fun cancel(request: HttpRequest): HttpResponse {
-        val current = session
-        if (current != null && request.query["sessionId"] == current.id) {
-            synchronized(lock) { session = null }
-            listener.onCancelled()
+        var cancelled = false
+        synchronized(lock) {
+            val current = session
+            if (current != null && request.query["sessionId"] == current.id) {
+                session = null
+                cancelled = true
+            }
         }
+        if (cancelled) listener.onCancelled()
         return HttpResponse(200)
     }
 
@@ -184,4 +228,8 @@ class LocalSendReceiver(
     }
 
     private fun json(status: Int, body: String) = HttpResponse(status, body)
+
+    companion object {
+        const val RECEIVING_MARKER = ".gal4_receiving"
+    }
 }

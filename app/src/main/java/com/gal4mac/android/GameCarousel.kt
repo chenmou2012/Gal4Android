@@ -1,69 +1,66 @@
 package com.gal4mac.android
 
+import android.graphics.Bitmap
 import android.os.Build
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PageSize
-import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -75,341 +72,594 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.gal4mac.core.Game
-import kotlin.math.absoluteValue
-import kotlin.math.min
-import kotlin.math.sign
 import kotlinx.coroutines.launch
-
-/** 两侧卡片缩小到的比例，以及压暗的程度（用黑色蒙层；直接调透明度会透出阴影）。 */
-private const val SIDE_SCALE = 0.82f
-private const val SIDE_DIM = 0.5f
-/** 两侧卡片向中间转的角度，轻微的“封面流”效果。 */
-private const val SIDE_ROTATION = 10f
+import kotlin.math.absoluteValue
 
 /**
- * 封面轮播：中间是当前游戏，两侧露出前后的游戏。左右滑动或点箭头切换，
- * 只有中间的卡片底部显示“启动”。背景是当前封面的模糊放大图，切换时淡入淡出。
+ * 掌机风格的 Cover-Flow 沉浸式轮播视图。
+ * 封面保持纯净无遮挡，主色调氛围光与标题操作区置于封面外围。
  */
 @Composable
 fun GameCarousel(
     games: List<Game>,
-    padding: PaddingValues,
-    onOpen: (Game) -> Unit,
+    bottomPadding: Dp = 0.dp,
     onPlay: (Game) -> Unit,
+    onOpenDetail: (Game) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    // 游戏列表会变（新增、删除、按最近游玩重新排序），pager 记住的 lambda 必须读最新的列表。
-    val latestGames by rememberUpdatedState(games)
-    val pagerState = rememberPagerState { latestGames.size }
-    val scope = rememberCoroutineScope()
-    val current = games.getOrNull(pagerState.currentPage) ?: games.first()
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    if (games.isEmpty()) return
 
-    fun go(delta: Int) {
-        val target = (pagerState.currentPage + delta).coerceIn(0, games.lastIndex)
-        scope.launch { pagerState.animateScrollToPage(target, animationSpec = tween(450, easing = FastOutSlowInEasing)) }
+    var focusedGameId by rememberSaveable { mutableStateOf(games.first().id) }
+    val resolvedIndex = games.indexOfFirst { it.id == focusedGameId }.takeIf { it >= 0 } ?: 0
+    val pagerState = rememberPagerState(initialPage = resolvedIndex) { games.size }
+    val scope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(pagerState.currentPage, games) {
+        games.getOrNull(pagerState.currentPage)?.let { focusedGameId = it.id }
+    }
+    LaunchedEffect(games) {
+        val target = games.indexOfFirst { it.id == focusedGameId }.takeIf { it >= 0 } ?: 0
+        if (target != pagerState.currentPage && target < games.size) {
+            pagerState.scrollToPage(target)
+        }
     }
 
-    Box(
-        Modifier
+    val activeIndex = pagerState.currentPage.coerceIn(0, games.lastIndex)
+    val activeGame = games[activeIndex]
+    val activeCover = rememberCover(activeGame)
+    val rawAccent = rememberCoverAccent(activeGame, activeCover)
+    val accent by animateColorAsState(
+        targetValue = rawAccent,
+        animationSpec = tween(420),
+        label = "carouselAccent",
+    )
+
+    BoxWithConstraints(
+        modifier = modifier
             .fillMaxSize()
-            // 平板接键盘或手柄时，方向键切换、回车启动。
-            .focusRequester(focus)
+            .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.key) {
-                    Key.DirectionLeft -> { go(-1); true }
-                    Key.DirectionRight -> { go(1); true }
-                    Key.Enter, Key.NumPadEnter, Key.ButtonA -> { onPlay(current); true }
+                    Key.DirectionLeft -> {
+                        if (pagerState.currentPage > 0) {
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                        }
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        if (pagerState.currentPage < games.lastIndex) {
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                        }
+                        true
+                    }
+                    Key.Enter, Key.DirectionCenter, Key.ButtonA -> {
+                        onPlay(activeGame)
+                        true
+                    }
+                    Key.ButtonX, Key.Menu -> {
+                        onOpenDetail(activeGame)
+                        true
+                    }
                     else -> false
                 }
             },
     ) {
-        CarouselBackdrop(current)
+        CarouselAmbientBackdrop(
+            game = activeGame,
+            cover = activeCover,
+            accent = accent,
+        )
 
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            // 横屏手机高度很有限：卡片顶到状态栏下方，标题栏浮在两侧，页码也压扁。
-            val compact = maxHeight < 480.dp
-            val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-            val contentPadding = if (compact) {
-                PaddingValues(
-                    start = padding.calculateStartPadding(LayoutDirection.Ltr),
-                    end = padding.calculateEndPadding(LayoutDirection.Ltr),
-                    top = statusBar + 8.dp,
-                    bottom = padding.calculateBottomPadding(),
-                )
-            } else {
-                padding
-            }
-            CarouselContent(games = latestGames, pagerState = pagerState, padding = contentPadding, compact = compact, onOpen = onOpen, onPlay = onPlay, go = ::go)
-        }
-    }
-}
-
-@Composable
-private fun CarouselContent(
-    games: List<Game>,
-    pagerState: androidx.compose.foundation.pager.PagerState,
-    padding: PaddingValues,
-    compact: Boolean,
-    onOpen: (Game) -> Unit,
-    onPlay: (Game) -> Unit,
-    go: (Int) -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    val latestGames = games
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-            val wide = maxWidth > maxHeight
-            // 卡片 3:4。高度受可用高度限制（给底部的页码留空间），宽度在竖屏时受屏幕宽度限制。
-            val indicatorSpace = if (compact) 24.dp else 56.dp
-            val maxCardHeight = (maxHeight - indicatorSpace - if (compact) 8.dp else 24.dp) * 0.96f
-            val maxCardWidth = if (wide) maxWidth * 0.36f else maxWidth * 0.66f
-            val cardWidth = min(maxCardWidth.value, maxCardHeight.value * 3f / 4f).dp
-            val cardHeight = cardWidth * 4f / 3f
-            val sidePeek = (maxWidth - cardWidth) / 2
-
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val containerWidth = maxWidth
+        val containerHeight = maxHeight
+        val landscapeSplit = containerWidth >= 600.dp && containerWidth > containerHeight
+        if (landscapeSplit) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = bottomPadding, top = 8.dp, start = 20.dp, end = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1.12f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val cardWidth = (containerHeight * 0.62f).coerceIn(180.dp, 280.dp)
                     HorizontalPager(
                         state = pagerState,
-                        pageSize = PageSize.Fixed(cardWidth),
-                        contentPadding = PaddingValues(horizontal = sidePeek),
-                        pageSpacing = if (wide) 28.dp else 12.dp,
+                        contentPadding = PaddingValues(horizontal = ((containerWidth * 0.5f - cardWidth) / 2f).coerceAtLeast(36.dp)),
+                        pageSpacing = 14.dp,
                         beyondViewportPageCount = 2,
-                        flingBehavior = PagerDefaults.flingBehavior(
-                            state = pagerState,
-                            snapAnimationSpec = spring(
-                                dampingRatio = Spring.DampingRatioLowBouncy,
-                                stiffness = Spring.StiffnessMediumLow,
-                            ),
-                        ),
-                        key = { latestGames.getOrNull(it)?.id ?: it },
-                        modifier = Modifier.fillMaxWidth().height(cardHeight + 24.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) { page ->
-                        val game = latestGames.getOrNull(page) ?: return@HorizontalPager
-                        // 与中间的距离：0 = 正中，1 = 相邻一格。随手指连续变化，动画才跟手。
-                        val offset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                        val distance = offset.absoluteValue.coerceIn(0f, 1f)
-                        CarouselCard(
-                            game = game,
-                            focused = distance,
-                            width = cardWidth,
-                            height = cardHeight,
-                            modifier = Modifier.graphicsLayer {
-                                val scale = lerp(1f, SIDE_SCALE, distance)
-                                scaleX = scale
-                                scaleY = scale
-                                rotationY = offset.sign * distance * SIDE_ROTATION
-                                cameraDistance = 16f * density
-                            },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { index ->
+                        val offset = ((pagerState.currentPage - index) + pagerState.currentPageOffsetFraction).absoluteValue
+                        CarouselPosterCard(
+                            game = games[index],
+                            cardWidth = cardWidth,
+                            pageOffset = offset,
+                            accent = accent,
+                            focused = index == activeIndex,
                             onClick = {
-                                if (page == pagerState.currentPage) onOpen(game)
-                                else scope.launch {
-                                    pagerState.animateScrollToPage(page, animationSpec = tween(450, easing = FastOutSlowInEasing))
-                                }
+                                if (index == pagerState.currentPage) onOpenDetail(games[index])
+                                else scope.launch { pagerState.animateScrollToPage(index) }
                             },
-                            onPlay = { onPlay(game) },
+                        )
+                    }
+                    CarouselNavArrows(
+                        canPrev = activeIndex > 0,
+                        canNext = activeIndex < games.lastIndex,
+                        onPrev = { scope.launch { pagerState.animateScrollToPage(activeIndex - 1) } },
+                        onNext = { scope.launch { pagerState.animateScrollToPage(activeIndex + 1) } },
+                    )
+                }
+
+                SpotlightInfoPanel(
+                    game = activeGame,
+                    accent = accent,
+                    pageCount = games.size,
+                    activeIndex = activeIndex,
+                    onPlay = { onPlay(activeGame) },
+                    onOpenDetail = { onOpenDetail(activeGame) },
+                    onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+                    modifier = Modifier.weight(0.88f),
+                )
+            }
+        } else {
+            val cardWidth = (minOf(containerWidth * 0.66f, containerHeight * 0.42f)).coerceIn(190.dp, 290.dp)
+            val sideInset = ((containerWidth - cardWidth) / 2f).coerceAtLeast(24.dp)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = bottomPadding + 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HorizontalPager(
+                        state = pagerState,
+                        contentPadding = PaddingValues(horizontal = sideInset),
+                        pageSpacing = 14.dp,
+                        beyondViewportPageCount = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { index ->
+                        val offset = ((pagerState.currentPage - index) + pagerState.currentPageOffsetFraction).absoluteValue
+                        CarouselPosterCard(
+                            game = games[index],
+                            cardWidth = cardWidth,
+                            pageOffset = offset,
+                            accent = accent,
+                            focused = index == activeIndex,
+                            onClick = {
+                                if (index == pagerState.currentPage) onOpenDetail(games[index])
+                                else scope.launch { pagerState.animateScrollToPage(index) }
+                            },
                         )
                     }
 
-                    // 箭头放在两侧露出的卡片外缘，窄屏时贴边。
-                    val arrowInset = if (wide) (sidePeek - cardWidth * SIDE_SCALE - 64.dp).coerceAtLeast(8.dp) else 4.dp
-                    CarouselArrow(
-                        left = true,
-                        visible = pagerState.currentPage > 0,
-                        onClick = { go(-1) },
-                        modifier = Modifier.align(Alignment.CenterStart).padding(start = arrowInset),
-                    )
-                    CarouselArrow(
-                        left = false,
-                        visible = pagerState.currentPage < games.lastIndex,
-                        onClick = { go(1) },
-                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = arrowInset),
-                    )
+                    if (containerWidth >= 520.dp && games.size > 1) {
+                        CarouselNavArrows(
+                            canPrev = activeIndex > 0,
+                            canNext = activeIndex < games.lastIndex,
+                            onPrev = { scope.launch { pagerState.animateScrollToPage(activeIndex - 1) } },
+                            onNext = { scope.launch { pagerState.animateScrollToPage(activeIndex + 1) } },
+                        )
+                    }
                 }
-                Spacer(Modifier.height(if (compact) 0.dp else 12.dp))
-                PageIndicator(
-                    count = games.size,
-                    current = pagerState.currentPage,
-                    modifier = Modifier.align(Alignment.CenterHorizontally).height(if (compact) indicatorSpace else indicatorSpace - 12.dp),
+
+                PortraitSpotlightDeck(
+                    game = activeGame,
+                    accent = accent,
+                    pageCount = games.size,
+                    activeIndex = activeIndex,
+                    onPlay = { onPlay(activeGame) },
+                    onOpenDetail = { onOpenDetail(activeGame) },
+                    onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 460.dp)
+                        .padding(horizontal = 24.dp),
                 )
             }
         }
+    }
 }
 
-/** 背景：当前游戏封面放大、模糊、压暗，切换游戏时淡入淡出。 */
 @Composable
-private fun CarouselBackdrop(game: Game) {
-    val base = MaterialTheme.colorScheme.background
-    Box(Modifier.fillMaxSize().background(base)) {
-        AnimatedContent(
-            targetState = game,
-            transitionSpec = { fadeIn(tween(600)) togetherWith fadeOut(tween(600)) },
-            contentKey = { it.id },
-            label = "backdrop",
-        ) { target ->
-            val cover = rememberCover(target)
-            Box(Modifier.fillMaxSize()) {
-                if (cover != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    Image(
-                        bitmap = cover,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = 1.2f; scaleY = 1.2f }.blur(48.dp).alpha(0.55f),
-                    )
-                } else {
-                    // 没有封面或系统不支持模糊时，用占位封面的渐变色淡淡地铺一层。
-                    val (start, end) = placeholderGradient(target)
-                    Box(Modifier.fillMaxSize().alpha(0.22f).background(Brush.linearGradient(listOf(start, end))))
-                }
-            }
+private fun CarouselAmbientBackdrop(
+    game: Game,
+    cover: Bitmap?,
+    accent: Color,
+) {
+    val bg = MaterialTheme.colorScheme.background
+    val palette = LocalAppPalette.current
+    val spotlightAlpha = if (palette.isDark) 0.34f else 0.16f
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (cover != null && Build.VERSION.SDK_INT >= 31) {
+            Image(
+                bitmap = cover.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(56.dp)
+                    .alpha(if (palette.isDark) 0.32f else 0.14f),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(placeholderGradient(game))
+                    .alpha(if (palette.isDark) 0.25f else 0.1f),
+            )
         }
-        // 上下压暗，保证标题栏和页码可读。
+
+        // 从居中主卡片位置放射出温和的氛围聚光灯
         Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(listOf(base.copy(alpha = 0.75f), base.copy(alpha = 0.25f), base.copy(alpha = 0.85f))),
-            ),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            accent.copy(alpha = spotlightAlpha),
+                            bg.copy(alpha = if (palette.isDark) 0.72f else 0.84f),
+                            bg,
+                        ),
+                        radius = 1150f,
+                    ),
+                ),
+        )
+
+        // 底部渐隐至纯背景色，保障文字按钮可读性
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to bg.copy(alpha = 0.55f),
+                        0.38f to Color.Transparent,
+                        0.72f to bg.copy(alpha = 0.75f),
+                        1.0f to bg,
+                    ),
+                ),
+        )
+    }
+}
+
+/** 100% 纯净的 3:4 封面海报卡片，不叠压任何文字或暗角遮罩。 */
+@Composable
+private fun CarouselPosterCard(
+    game: Game,
+    cardWidth: Dp,
+    pageOffset: Float,
+    accent: Color,
+    focused: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalAppPalette.current
+    val t = 1f - pageOffset.coerceIn(0f, 1f)
+    val scale = lerp(0.84f, 1.0f, t)
+    val cardAlpha = lerp(0.54f, 1.0f, t)
+    val shape = RoundedCornerShape(22.dp)
+    val border = if (focused) {
+        BorderStroke(2.dp, accent.copy(alpha = 0.75f))
+    } else {
+        BorderStroke(1.dp, palette.glassBorder)
+    }
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        GameCover(
+            game = game,
+            shape = shape,
+            border = border,
+            modifier = Modifier
+                .width(cardWidth)
+                .aspectRatio(3f / 4f)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = cardAlpha
+                    translationY = (1f - t) * 14.dp.toPx()
+                }
+                .then(
+                    if (focused) {
+                        Modifier.shadow(
+                            elevation = 24.dp,
+                            shape = shape,
+                            ambientColor = accent,
+                            spotColor = accent,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .clip(shape)
+                .clickable(onClick = onClick),
         )
     }
 }
 
 @Composable
-private fun CarouselCard(
+private fun PortraitSpotlightDeck(
     game: Game,
-    focused: Float,
-    width: Dp,
-    height: Dp,
-    modifier: Modifier,
-    onClick: () -> Unit,
+    accent: Color,
+    pageCount: Int,
+    activeIndex: Int,
     onPlay: () -> Unit,
+    onOpenDetail: () -> Unit,
+    onSelectPage: (Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(24.dp)
-    // 横屏手机上卡片较小，字和按钮也跟着缩小。
-    val small = width < 200.dp
-    // 启动栏只在中间的卡片上出现，随滑动渐隐。
-    val barAlpha = (1f - focused * 2.5f).coerceIn(0f, 1f)
-    Box(
-        modifier
-            .size(width, height)
-            .shadow(androidx.compose.ui.unit.lerp(18.dp, 4.dp, focused), shape)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+    val palette = LocalAppPalette.current
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        GameCover(game, Modifier.fillMaxSize(), shape)
+        Text(
+            text = game.name,
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
 
-        // 顶部：游戏名。
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent)),
-                    RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                )
-                .padding(start = if (small) 14.dp else 18.dp, end = if (small) 14.dp else 18.dp, top = if (small) 14.dp else 18.dp, bottom = 36.dp),
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            EngineBadge(game.engine)
+            ConsolePill(
+                text = playStats(game),
+                icon = AppIcons.Schedule,
+            )
+            if (game.steamAppId != null) {
+                ConsolePill(
+                    text = "Steam",
+                    icon = AppIcons.Language,
+                    containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
+                    contentColor = MaterialTheme.colorScheme.secondary,
+                    borderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.30f),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(2.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PlayPrimaryButton(
+                onClick = onPlay,
+                accentColor = accent,
+                modifier = Modifier.weight(1f),
+            )
+            Surface(
+                onClick = onOpenDetail,
+                shape = RoundedCornerShape(15.dp),
+                color = palette.glassSurface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(1.dp, palette.glassBorderStrong),
+                modifier = Modifier.height(48.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = "游戏详情",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "详情",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        if (pageCount > 1) {
+            Spacer(Modifier.height(2.dp))
+            PageIndicator(
+                count = pageCount,
+                current = activeIndex,
+                accent = accent,
+                onSelect = onSelectPage,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpotlightInfoPanel(
+    game: Game,
+    accent: Color,
+    pageCount: Int,
+    activeIndex: Int,
+    onPlay: () -> Unit,
+    onOpenDetail: () -> Unit,
+    onSelectPage: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAppPalette.current
+    ConsolePanel(
+        modifier = modifier.heightIn(max = 360.dp),
+        shape = RoundedCornerShape(24.dp),
+        containerColor = palette.glassSurface,
+        borderColor = accent.copy(alpha = 0.25f),
+    ) {
+        Column(
+            modifier = Modifier.padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                EngineBadge(game.engine)
+                if (game.steamAppId != null) {
+                    ConsolePill(
+                        text = "Steam",
+                        icon = AppIcons.Language,
+                        containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
+                        contentColor = MaterialTheme.colorScheme.secondary,
+                        borderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.30f),
+                    )
+                }
+            }
+
             Text(
-                game.name,
-                color = Color.White,
-                style = if (small) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
+                text = game.name,
+                style = MaterialTheme.typography.headlineMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
 
-        if (focused > 0f) {
-            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = focused * SIDE_DIM), shape))
-        }
-
-        // 底部：启动。
-        if (barAlpha > 0f) {
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .alpha(barAlpha)
-                    .background(
-                        Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))),
-                        RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
-                    )
-                    .padding(start = if (small) 10.dp else 16.dp, end = if (small) 10.dp else 16.dp, top = 40.dp, bottom = if (small) 10.dp else 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                val stats = if (game.runner == null) "暂不支持这个游戏" else playStats(game) ?: "还没玩过"
-                Text(
-                    stats,
-                    color = Color.White.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.bodySmall,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(if (small) 6.dp else 10.dp))
-                Button(
-                    onClick = onPlay,
-                    enabled = game.runner != null && focused < 0.2f,
-                    modifier = Modifier.fillMaxWidth().height(if (small) 40.dp else 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("启动", style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CarouselArrow(left: Boolean, visible: Boolean, onClick: () -> Unit, modifier: Modifier) {
-    val alpha by androidx.compose.animation.core.animateFloatAsState(if (visible) 1f else 0f, tween(250), label = "arrow")
-    if (alpha == 0f) return
-    FilledTonalIconButton(
-        onClick = onClick,
-        enabled = visible,
-        modifier = modifier.size(52.dp).alpha(alpha),
-        colors = IconButtonDefaults.filledTonalIconButtonColors(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
-        ),
-    ) {
-        Icon(
-            if (left) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = if (left) "上一个游戏" else "下一个游戏",
-            modifier = Modifier.size(32.dp),
-        )
-    }
-}
-
-/** 页码：当前页是拉长的胶囊，游戏太多时只显示“3 / 20”。 */
-@Composable
-private fun PageIndicator(count: Int, current: Int, modifier: Modifier) {
-    Box(modifier, contentAlignment = Alignment.Center) {
-        if (count > 12) {
-            Text(
-                "${current + 1} / $count",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            ConsolePill(
+                text = playStats(game),
+                icon = AppIcons.Schedule,
             )
-        } else if (count > 1) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                repeat(count) { index ->
-                    val selected = index == current
-                    val width by animateDpAsState(if (selected) 22.dp else 8.dp, spring(stiffness = Spring.StiffnessMediumLow), label = "dot")
-                    Box(
-                        Modifier
-                            .size(width, 8.dp)
-                            .background(
-                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                CircleShape,
-                            ),
-                    )
+
+            Spacer(Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PlayPrimaryButton(
+                    onClick = onPlay,
+                    accentColor = accent,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = onOpenDetail,
+                    shape = RoundedCornerShape(15.dp),
+                    border = BorderStroke(1.dp, palette.glassBorderStrong),
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("详情与配置", fontWeight = FontWeight.SemiBold)
                 }
             }
+
+            if (pageCount > 1) {
+                PageIndicator(
+                    count = pageCount,
+                    current = activeIndex,
+                    accent = accent,
+                    onSelect = onSelectPage,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CarouselNavArrows(
+    canPrev: Boolean,
+    canNext: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val palette = LocalAppPalette.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+    ) {
+        if (canPrev) {
+            FilledTonalIconButton(
+                onClick = onPrev,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(40.dp),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = palette.glassElevated,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一个")
+            }
+        }
+        if (canNext) {
+            FilledTonalIconButton(
+                onClick = onNext,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(40.dp),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = palette.glassElevated,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一个")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageIndicator(
+    count: Int,
+    current: Int,
+    accent: Color,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (count <= 9) {
+            repeat(count) { index ->
+                val active = index == current
+                val dotWidth by animateDpAsState(if (active) 22.dp else 7.dp, label = "dotW")
+                Box(
+                    modifier = Modifier
+                        .height(6.dp)
+                        .width(dotWidth)
+                        .clip(CircleShape)
+                        .background(
+                            if (active) accent
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f),
+                        )
+                        .clickable { onSelect(index) },
+                )
+            }
+        } else {
+            ConsolePill(
+                text = "${current + 1} / $count",
+                containerColor = accent.copy(alpha = 0.16f),
+                contentColor = accent,
+                borderColor = accent.copy(alpha = 0.32f),
+            )
         }
     }
 }

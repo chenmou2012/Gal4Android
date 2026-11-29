@@ -45,24 +45,22 @@ public class ContainerManager {
         containers.clear();
         maxContainerId = 0;
 
-        try {
-            File[] files = homeDir.listFiles();
-            if (files != null) {
-                for (File file : files) {
-                    if (file.isDirectory()) {
-                        if (file.getName().startsWith(RootFS.USER+"-")) {
-                            Container container = new Container(Integer.parseInt(file.getName().replace(RootFS.USER+"-", "")));
-                            container.setRootDir(new File(homeDir, RootFS.USER+"-"+container.id));
-                            JSONObject data = new JSONObject(FileUtils.readString(container.getConfigFile()));
-                            container.loadData(data);
-                            containers.add(container);
-                            maxContainerId = Math.max(maxContainerId, container.id);
-                        }
-                    }
-                }
+        File[] files = homeDir.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (!file.isDirectory() || !file.getName().startsWith(RootFS.USER+"-")) continue;
+            try {
+                Container container = new Container(Integer.parseInt(file.getName().replace(RootFS.USER+"-", "")));
+                container.setRootDir(new File(homeDir, RootFS.USER+"-"+container.id));
+                String raw = FileUtils.readString(container.getConfigFile());
+                if (raw == null) continue;
+                JSONObject data = new JSONObject(raw);
+                container.loadData(data);
+                containers.add(container);
+                maxContainerId = Math.max(maxContainerId, container.id);
             }
+            catch (NumberFormatException | JSONException ignored) {}
         }
-        catch (JSONException e) {}
     }
 
     public void activateContainer(Container container) {

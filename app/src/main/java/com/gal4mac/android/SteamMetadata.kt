@@ -67,7 +67,7 @@ object SteamMetadata {
     private fun imageUrls(appId: Int, file: String) = imageBases.map { "$it/$appId/$file" }
     private val locales = listOf("schinese" to "CN", "english" to "US")
     private val detailsCache = LruCache<Int, SteamGameMetadata>(64)
-    private val imageCache = LruCache<String, Bitmap>(8 * 1024 * 1024)
+    private val imageCache = bitmapLruCache(8 * 1024 * 1024)
 
     fun posterUrl(appId: Int) =
         "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/$appId/library_600x900.jpg"

@@ -66,10 +66,20 @@ public class PulseAudioComponent extends EnvironmentComponent {
             FileUtils.chmod(workingDir, 0771);
         }
 
+        int outputSampleRate = 0;
+        try {
+            android.media.AudioManager am = (android.media.AudioManager)context.getSystemService(Context.AUDIO_SERVICE);
+            String rateStr = am != null ? am.getProperty(android.media.AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE) : null;
+            int parsedRate = rateStr != null ? Integer.parseInt(rateStr) : 0;
+            if (parsedRate == 44100 || parsedRate == 48000) outputSampleRate = parsedRate;
+        }
+        catch (Exception ignored) {}
+        String rateArg = outputSampleRate > 0 ? " rate="+outputSampleRate : "";
+
         File configFile = new File(workingDir, "default.pa");
         FileUtils.writeString(configFile, String.join("\n",
             "load-module module-native-protocol-unix auth-anonymous=1 auth-cookie-enabled=0 socket=\""+socketConfig.path+"\"",
-            "load-module module-aaudio-sink volume="+volume+" performance_mode="+performanceMode,
+            "load-module module-aaudio-sink"+rateArg+" volume="+volume+" performance_mode="+performanceMode,
             "set-default-sink AAudioSink"
         ));
 

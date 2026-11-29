@@ -8,6 +8,7 @@ import androidx.preference.PreferenceManager;
 
 import com.winlator.box64.Box64Preset;
 import com.winlator.box64.Box64PresetManager;
+import com.winlator.core.CPUAffinity;
 import com.winlator.core.Callback;
 import com.winlator.core.DefaultVersion;
 import com.winlator.core.EnvVars;
@@ -106,13 +107,25 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         if (!shmDir.isDirectory()) shmDir.mkdirs();
 
         String command = rootDir+"/usr/local/bin/box64 "+guestExecutable;
-
-        return ProcessHelper.exec(command, envVars, rootDir, (status) -> {
-            synchronized (lock) {
-                pid = -1;
-            }
-            if (terminationCallback != null) terminationCallback.call(status);
-        });
+        int[] startedPid = {-1};
+        Thread launcher = new Thread(() -> {
+            // Pin this short-lived fork thread so box64 and wineserver inherit performance cores off little cores.
+            CPUAffinity.pinCurrentThreadToPerfCores();
+            startedPid[0] = ProcessHelper.exec(command, envVars, rootDir, (status) -> {
+                synchronized (lock) {
+                    pid = -1;
+                }
+                if (terminationCallback != null) terminationCallback.call(status);
+            });
+        }, "guest-launcher");
+        launcher.start();
+        try {
+            launcher.join();
+        }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return startedPid[0];
     }
 
     private void extractBox64File() {
