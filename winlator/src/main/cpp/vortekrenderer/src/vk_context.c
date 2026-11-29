@@ -4,6 +4,7 @@
 #include "sysvshared_memory.h"
 #include "string_utils.h"
 #include "jni_utils.h"
+#include "cpu_affinity.h"
 
 static void loadJMethods(JMethods* jmethods) {
     JNIEnv* env;
@@ -13,8 +14,14 @@ static void loadJMethods(JMethods* jmethods) {
     jclass cls = (*env)->GetObjectClass(env, jmethods->obj);
     jmethods->getWindowWidth = (*env)->GetMethodID(env, cls, "getWindowWidth", "(I)I");
     jmethods->getWindowHeight = (*env)->GetMethodID(env, cls, "getWindowHeight", "(I)I");
+    jmethods->getWindowExtent = (*env)->GetMethodID(env, cls, "getWindowExtent", "(I)J");
     jmethods->getWindowHardwareBuffer = (*env)->GetMethodID(env, cls, "getWindowHardwareBuffer", "(IZ)J");
     jmethods->updateWindowContent = (*env)->GetMethodID(env, cls, "updateWindowContent", "(I)V");
+    jmethods->getWindowBuffer = (*env)->GetMethodID(env, cls, "getWindowBuffer", "(IIIZ)J");
+    jmethods->showWindowBuffer = (*env)->GetMethodID(env, cls, "showWindowBuffer", "(II)V");
+    jmethods->isWindowBufferBusy = (*env)->GetMethodID(env, cls, "isWindowBufferBusy", "(II)Z");
+    jmethods->getBusyWindowBuffersMask = (*env)->GetMethodID(env, cls, "getBusyWindowBuffersMask", "(I)I");
+    jmethods->waitWindowBufferFree = (*env)->GetMethodID(env, cls, "waitWindowBufferFree", "(II)V");
 }
 
 static ExtraDataRequest* waitForExtraDataRequest(VkContext* context, uint16_t requestId) {
@@ -43,12 +50,15 @@ static ExtraDataRequest* waitForExtraDataRequest(VkContext* context, uint16_t re
 
 static void* requestHandlerThread(void* param) {
     VkContext* context = param;
+    uint32_t affinityEpoch = 0;
+    winlator_ensureBigCores(&affinityEpoch);
     loadJMethods(&context->jmethods);
     ExtraDataRequest* extraDataRequest = NULL;
 
     while (context->status >= 0) {
         int requestCode = vt_recv(context->serverRing, &context->inputBuffer, &context->inputBufferSize, &context->memoryPool);
         if (requestCode < 0) break;
+        winlator_ensureBigCores(&affinityEpoch);
 
         if (requestCode > INT16_MAX) {
             uint16_t requestId = requestCode & 0xffff;

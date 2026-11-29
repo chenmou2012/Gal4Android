@@ -3,6 +3,7 @@
 #include "gl_dsa.h"
 #include "sysvshared_memory.h"
 #include "request_handler.h"
+#include "cpu_affinity.h"
 
 extern EGLContext globalEGLContext;
 
@@ -145,11 +146,14 @@ static bool isCanDrawImmediate(short requestCode) {
 
 static void* requestHandlerThread(void* param) {
     GLContext* context = param;
+    uint32_t affinityEpoch = 0;
+    winlator_ensureBigCores(&affinityEpoch);
     loadJMethods(&context->jmethods);
     short requestCode;
 
     while (context->running) {
         if (!gl_recv(context->serverRing, &requestCode, &context->inputBuffer)) break;
+        winlator_ensureBigCores(&affinityEpoch);
 
         if (isCanDrawImmediate(requestCode)) GLRenderer_drawImmediate(currentRenderer);
 

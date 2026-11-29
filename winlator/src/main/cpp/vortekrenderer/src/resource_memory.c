@@ -175,7 +175,14 @@ void ResourceMemory_free(VkContext* context, VkDevice device, ResourceMemory* re
         resourceMemory->buffer = VK_NULL_HANDLE;
     }
 
-    CLOSEFD(resourceMemory->fd);
+    if (resourceMemory->hardwareBuffer) {
+        // fd was borrowed from AHardwareBuffer_getFd() and is owned by AHardwareBuffer;
+        // closing it here triggers Android fdsan SIGABRT when AHardwareBuffer_release() runs.
+        resourceMemory->fd = -1;
+    }
+    else {
+        CLOSEFD(resourceMemory->fd);
+    }
     if (resourceMemory->memory) {
         vulkanWrapper.vkFreeMemory(device, resourceMemory->memory, NULL);
         resourceMemory->memory = VK_NULL_HANDLE;

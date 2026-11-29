@@ -5,13 +5,18 @@
 #include <poll.h>
 #include <errno.h>
 #include <threads.h>
+#include <unistd.h>
 #include <sys/eventfd.h>
 
 #define EVENT_RESULT_SUCCESS 0
 #define EVENT_RESULT_TIMEOUT 1
 #define EVENT_RESULT_ERROR 2
 
-#define BUSY_WAIT_MAX_ITER 500
+#define BUSY_WAIT_SPIN_ITER 64
+#define BUSY_WAIT_YIELD_ITER 96
+#define BUSY_WAIT_FAST_SLEEP_ITER 320
+#define BUSY_WAIT_MID_SLEEP_ITER 480
+#define BUSY_WAIT_SLOW_SLEEP_ITER 640
 #define BUSY_WAIT_SLEEP_US 100
 
 static inline int createEvent(bool initialState) {
@@ -85,12 +90,32 @@ static inline int waitForEvents(int* fds, int numFds, bool waitAll, int timeoutM
     return EVENT_RESULT_SUCCESS;
 }
 
+/**
+ * Adaptive backoff for shared-memory RingBuffer polling: keeps intra-frame
+ * bursts responsive while avoiding thousands of empty 100 us wakeups/sec when idle.
+ */
 static inline void busyWait(uint32_t* iter) {
-    (*iter)++;
-    if (*iter < BUSY_WAIT_MAX_ITER) {
+    uint32_t n = ++(*iter);
+    if (n <= BUSY_WAIT_SPIN_ITER) {
+#if defined(__aarch64__) || defined(__arm__)
+        __asm__ volatile("yield" ::: "memory");
+#endif
+    }
+    else if (n <= BUSY_WAIT_YIELD_ITER) {
         thrd_yield();
     }
-    else usleep(BUSY_WAIT_SLEEP_US);
+    else if (n <= BUSY_WAIT_FAST_SLEEP_ITER) {
+        usleep(BUSY_WAIT_SLEEP_US);
+    }
+    else if (n <= BUSY_WAIT_MID_SLEEP_ITER) {
+        usleep(300);
+    }
+    else if (n <= BUSY_WAIT_SLOW_SLEEP_ITER) {
+        usleep(1000);
+    }
+    else {
+        usleep(4000);
+    }
 }
 
 #endif

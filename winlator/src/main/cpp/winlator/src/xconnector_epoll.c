@@ -15,6 +15,7 @@
 
 #include "winlator.h"
 #include "jni_utils.h"
+#include "cpu_affinity.h"
 
 #define MAX_EVENTS 10
 
@@ -183,6 +184,8 @@ static void XConnectorEpoll_killConnection(XConnectorEpoll* connector, Connected
 
 static void* pollThread(void* param) {
     ConnectedClient* client = param;
+    uint32_t affinityEpoch = 0;
+    winlator_ensureBigCores(&affinityEpoch);
     loadJMethods(&client->jmethods);
     JMethods* jmethods = &client->jmethods;
     client->tag = (*jmethods->env)->CallObjectMethod(jmethods->env, jmethods->obj, jmethods->handleNewConnection, (jlong)client, client->fd);
@@ -190,7 +193,10 @@ static void* pollThread(void* param) {
     int res;
     do {
         res = waitForSocketRead(client->fd, client->shutdownFd);
-        if (res == 1) (*jmethods->env)->CallVoidMethod(jmethods->env, jmethods->obj, jmethods->handleExistingConnection, client->tag);
+        if (res == 1) {
+            winlator_ensureBigCores(&affinityEpoch);
+            (*jmethods->env)->CallVoidMethod(jmethods->env, jmethods->obj, jmethods->handleExistingConnection, client->tag);
+        }
     }
     while (client->running && res >= 0);
 
@@ -222,6 +228,8 @@ static void XConnectorEpoll_handleNewConnection(XConnectorEpoll* connector, int 
 
 static void* epollThread(void* param) {
     XConnectorEpoll* connector = param;
+    uint32_t affinityEpoch = 0;
+    winlator_ensureBigCores(&affinityEpoch);
     JMethods* jmethods = &connector->jmethods;
     loadJMethods(jmethods);
     struct epoll_event events[MAX_EVENTS] = {0};
@@ -229,6 +237,7 @@ static void* epollThread(void* param) {
     while (connector->running) {
         int numFds = epoll_wait(connector->epollFd, events, MAX_EVENTS, -1);
         if (numFds < 0) break;
+        winlator_ensureBigCores(&affinityEpoch);
         for (int i = 0; i < numFds; i++) {
             if (events[i].data.ptr == &connector->serverFd) {
                 int clientFd = accept(connector->serverFd, NULL, NULL);

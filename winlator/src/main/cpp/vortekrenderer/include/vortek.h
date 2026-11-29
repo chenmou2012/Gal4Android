@@ -113,8 +113,15 @@ typedef struct JMethods {
     jobject obj;
     jmethodID getWindowWidth;
     jmethodID getWindowHeight;
+    jmethodID getWindowExtent;
     jmethodID getWindowHardwareBuffer;
     jmethodID updateWindowContent;
+    // Gal4Android：窗口的多份显示缓冲区（见 xwindow_swapchain.c）。
+    jmethodID getWindowBuffer;
+    jmethodID showWindowBuffer;
+    jmethodID isWindowBufferBusy;
+    jmethodID getBusyWindowBuffersMask;
+    jmethodID waitWindowBufferFree;
 } JMethods;
 
 #else // VT_SERVER

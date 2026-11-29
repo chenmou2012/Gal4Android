@@ -2,6 +2,9 @@
 #define WINLATOR_THREAD_POOL_H
 
 #include <pthread.h>
+#ifdef __ANDROID__
+#include "cpu_affinity.h"
+#endif
 
 typedef struct ThreadPool_Task {
     void (*func)(void* param);
@@ -37,6 +40,10 @@ static inline ThreadPool_Task* ThreadPool_getTask(ThreadPool* threadPool) {
 static inline void* threadPoolWorker(void* param) {
     ThreadPool* threadPool = param;
     ThreadPool_Task* task;
+#ifdef __ANDROID__
+    uint32_t affinityEpoch = 0;
+    winlator_ensureBigCores(&affinityEpoch);
+#endif
 
     while (threadPool->running) {
         pthread_mutex_lock(&threadPool->taskMutex);
@@ -53,6 +60,9 @@ static inline void* threadPoolWorker(void* param) {
         pthread_mutex_unlock(&threadPool->taskMutex);
 
         if (task) {
+#ifdef __ANDROID__
+            winlator_ensureBigCores(&affinityEpoch);
+#endif
             task->func(task->param);
             free(task);
         }

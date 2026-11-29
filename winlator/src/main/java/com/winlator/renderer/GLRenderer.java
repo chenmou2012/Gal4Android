@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.opengl.EGL14;
+import android.opengl.EGLDisplay;
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
 
@@ -11,6 +12,7 @@ import androidx.core.graphics.ColorUtils;
 
 import com.winlator.R;
 import com.winlator.core.Bitmask;
+import com.winlator.core.CPUAffinity;
 import com.winlator.core.Callback;
 import com.winlator.core.GPUHelper;
 import com.winlator.core.ImageUtils;
@@ -35,6 +37,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
+import java.util.function.BooleanSupplier;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -63,6 +66,16 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
     protected short surfaceWidth;
     protected short surfaceHeight;
     public final EffectComposer effectComposer = new EffectComposer(this);
+    private static final long CURRENT_FRAME_GPU_HOLD_NS = 6_000_000L;
+    private static final long PREVIOUS_FRAME_GPU_HOLD_NS = 2_000_000L;
+    private int glThreadAffinityEpoch = 0;
+    private long lastGlAffinityVerifyNs = 0L;
+    private final Object frameLock = new Object();
+    private final ArrayList<Texture> activeDrawTextures = new ArrayList<>();
+    private final ArrayList<Texture> currentFrameTextures = new ArrayList<>();
+    private final ArrayList<Texture> previousFrameTextures = new ArrayList<>();
+    private boolean drawingFrame = false;
+    private long lastDrawEndNs = 0L;
 
     public GLRenderer(XServerView xServerView, XServer xServer) {
         this.xServerView = xServerView;
@@ -82,6 +95,8 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
 
     @Override
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+        CPUAffinity.pinCurrentThreadToBigCores();
+        glThreadAffinityEpoch = CPUAffinity.getAffinityEpoch();
         GPUHelper.setGlobalEGLContext();
 
         GLES20.glFrontFace(GLES20.GL_CCW);
@@ -94,13 +109,19 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
         GLES20.glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 
-        // Pace presentation with the display instead of flooding its buffer queue.
-        // Rendering remains on demand, so an idle game does not redraw continuously.
-        EGL14.eglSwapInterval(EGL14.eglGetCurrentDisplay(), 1);
+        // Rendering is strictly on demand (RENDERMODE_WHEN_DIRTY) and Android SurfaceFlinger
+        // already composites SurfaceView buffers at VSync without tearing; swapInterval 0 avoids
+        // blocking GLThread for an extra VSync when a game frame arrives slightly past a boundary.
+        EGLDisplay display = EGL14.eglGetCurrentDisplay();
+        if (display != null && !EGL14.EGL_NO_DISPLAY.equals(display)) {
+            EGL14.eglSwapInterval(display, 0);
+        }
     }
 
     @Override
     public void onSurfaceChanged(GL10 gl, int width, int height) {
+        CPUAffinity.pinCurrentThreadToBigCores();
+        glThreadAffinityEpoch = CPUAffinity.getAffinityEpoch();
         surfaceWidth = (short)width;
         surfaceHeight = (short)height;
         viewTransformation.update(width, height, xServer.screenInfo.width, xServer.screenInfo.height);
@@ -109,16 +130,114 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
 
     @Override
     public void onDrawFrame(GL10 gl) {
+        int currentEpoch = CPUAffinity.getAffinityEpoch();
+        long nowNs = System.nanoTime();
+        if (glThreadAffinityEpoch != currentEpoch) {
+            CPUAffinity.pinCurrentThreadToBigCores();
+            glThreadAffinityEpoch = currentEpoch;
+            lastGlAffinityVerifyNs = nowNs;
+        }
+        else if (nowNs - lastGlAffinityVerifyNs >= 2_000_000_000L) {
+            CPUAffinity.verifyCurrentThreadOnBigCores();
+            lastGlAffinityVerifyNs = nowNs;
+        }
         if (toggleFullscreen) {
             fullscreen = !fullscreen;
             toggleFullscreen = false;
             viewportNeedsUpdate = true;
         }
 
-        if (effectComposer.hasEffects()) {
-            effectComposer.render();
+        synchronized (frameLock) {
+            drawingFrame = true;
         }
-        else drawFrame();
+        activeDrawTextures.clear();
+        try {
+            if (effectComposer.hasEffects()) {
+                effectComposer.render();
+            }
+            else drawFrame();
+        }
+        finally {
+            synchronized (frameLock) {
+                previousFrameTextures.clear();
+                previousFrameTextures.addAll(currentFrameTextures);
+                currentFrameTextures.clear();
+                currentFrameTextures.addAll(activeDrawTextures);
+                drawingFrame = false;
+                lastDrawEndNs = System.nanoTime();
+                frameLock.notifyAll();
+            }
+        }
+    }
+
+    public void notifyFrameWaiters() {
+        synchronized (frameLock) {
+            frameLock.notifyAll();
+        }
+    }
+
+    /** 返回 target 当前是否正在被 GLThread 采样，或刚提交不久、GPU 可能尚未读完。 */
+    public boolean isTextureInUse(Texture target) {
+        if (target == null) return false;
+        synchronized (frameLock) {
+            return getTextureBusyRemainingNsLocked(target, System.nanoTime()) > 0L;
+        }
+    }
+
+    /** 一次加锁批量返回数组里每个纹理是否正被 GLThread/GPU 使用的位掩码，减少 Vortek 每帧 JNI 往返。 */
+    public int getBusyTexturesMask(Texture[] textures) {
+        if (textures == null || textures.length == 0) return 0;
+        int mask = 0;
+        synchronized (frameLock) {
+            long nowNs = System.nanoTime();
+            int count = Math.min(textures.length, 31);
+            for (int i = 0; i < count; i++) {
+                Texture target = textures[i];
+                if (target != null && getTextureBusyRemainingNsLocked(target, nowNs) > 0L) {
+                    mask |= (1 << i);
+                }
+            }
+        }
+        return mask;
+    }
+
+    private long getTextureBusyRemainingNsLocked(Texture target, long nowNs) {
+        if (drawingFrame && (activeDrawTextures.contains(target) || currentFrameTextures.contains(target) || previousFrameTextures.contains(target))) {
+            return Long.MAX_VALUE;
+        }
+        if (lastDrawEndNs == 0L) return 0L;
+        long elapsedNs = nowNs - lastDrawEndNs;
+        if (elapsedNs < 0L) elapsedNs = 0L;
+        long busyUntilNs = 0L;
+        if (currentFrameTextures.contains(target)) {
+            busyUntilNs = CURRENT_FRAME_GPU_HOLD_NS;
+        }
+        else if (previousFrameTextures.contains(target)) {
+            busyUntilNs = PREVIOUS_FRAME_GPU_HOLD_NS;
+        }
+        return busyUntilNs > elapsedNs ? busyUntilNs - elapsedNs : 0L;
+    }
+
+    public void waitUntilTextureUnused(Texture target, long timeoutMs, BooleanSupplier shouldCancel) {
+        if (target == null || timeoutMs <= 0L) return;
+        long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+        synchronized (frameLock) {
+            while (!shouldCancel.getAsBoolean()) {
+                long nowNs = System.nanoTime();
+                long busyRemainingNs = getTextureBusyRemainingNsLocked(target, nowNs);
+                if (busyRemainingNs <= 0L) break;
+                long timeoutRemainingNs = deadline - nowNs;
+                if (timeoutRemainingNs <= 0L) break;
+                long waitNs = Math.min(busyRemainingNs, timeoutRemainingNs);
+                try {
+                    frameLock.wait(waitNs / 1_000_000L, (int)(waitNs % 1_000_000L));
+                }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
     }
 
     protected void drawFrame() {
@@ -148,8 +267,10 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
 
         XForm.makeTransform(tmpXForm2, -pointerX, -pointerY, magnifierZoom, magnifierZoom, 0);
 
-        renderWindows();
-        if (cursorVisible) renderCursor();
+        try (XLock lock = xServer.lock(XServer.Lockable.DRAWABLE_MANAGER)) {
+            renderWindowsLocked();
+            if (cursorVisible) renderCursorLocked();
+        }
     }
 
     @Override
@@ -191,7 +312,9 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
 
     @Override
     public void onPointerMove(short x, short y) {
-        xServerView.requestRender();
+        if (cursorVisible || screenOffsetYRelativeToCursor || magnifierZoom != 1.0f) {
+            xServerView.requestRender();
+        }
     }
 
     private void renderCursorDrawable(Drawable drawable, int x, int y) {
@@ -218,6 +341,7 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
         synchronized (drawable.renderLock) {
             Texture texture = drawable.getTexture();
             texture.updateFromDrawable();
+            activeDrawTextures.add(texture);
 
             if (fullscreenTransformation != null) {
                 XForm.set(tmpXForm1, fullscreenTransformation.x, fullscreenTransformation.y, fullscreenTransformation.width, fullscreenTransformation.height);
@@ -237,38 +361,41 @@ public class GLRenderer implements GLSurfaceView.Renderer, WindowManager.OnWindo
         }
     }
 
-    private void renderWindows() {
+    private void renderWindowsLocked() {
         windowMaterial.use();
         windowMaterial.setUniformVec2(windowMaterial.uniforms.viewSize, xServer.screenInfo.width, xServer.screenInfo.height);
         quadVertices.bind(windowMaterial.programId);
 
-        try (XLock lock = xServer.lock(XServer.Lockable.DRAWABLE_MANAGER)) {
-            for (RenderableWindow window : renderableWindows) {
-                if (!window.content.isOffscreenStorage()) {
-                    renderWindowDrawable(window.content, window.rootX, window.rootY, window.transparent, window.fullscreenTransformation);
+        boolean blendEnabled = true;
+        for (RenderableWindow window : renderableWindows) {
+            if (!window.content.isOffscreenStorage()) {
+                if (window.transparent != blendEnabled) {
+                    blendEnabled = window.transparent;
+                    if (blendEnabled) GLES20.glEnable(GLES20.GL_BLEND);
+                    else GLES20.glDisable(GLES20.GL_BLEND);
                 }
+                renderWindowDrawable(window.content, window.rootX, window.rootY, window.transparent, window.fullscreenTransformation);
             }
         }
+        if (!blendEnabled) GLES20.glEnable(GLES20.GL_BLEND);
 
         quadVertices.disable();
     }
 
-    private void renderCursor() {
+    private void renderCursorLocked() {
         cursorMaterial.use();
         cursorMaterial.setUniformVec2(cursorMaterial.uniforms.viewSize, xServer.screenInfo.width, xServer.screenInfo.height);
         quadVertices.bind(cursorMaterial.programId);
 
-        try (XLock lock = xServer.lock(XServer.Lockable.DRAWABLE_MANAGER)) {
-            Window pointWindow = xServer.inputDeviceManager.getPointWindow();
-            Cursor cursor = pointWindow != null ? pointWindow.attributes.getCursor() : null;
-            short x = xServer.pointer.getClampedX();
-            short y = xServer.pointer.getClampedY();
+        Window pointWindow = xServer.inputDeviceManager.getPointWindow();
+        Cursor cursor = pointWindow != null ? pointWindow.attributes.getCursor() : null;
+        short x = xServer.pointer.getClampedX();
+        short y = xServer.pointer.getClampedY();
 
-            if (cursor != null) {
-                if (cursor.isVisible()) renderCursorDrawable(cursor.cursorImage, x - cursor.hotSpotX, y - cursor.hotSpotY);
-            }
-            else renderCursorDrawable(rootCursorDrawable, x, y);
+        if (cursor != null) {
+            if (cursor.isVisible()) renderCursorDrawable(cursor.cursorImage, x - cursor.hotSpotX, y - cursor.hotSpotY);
         }
+        else renderCursorDrawable(rootCursorDrawable, x, y);
 
         quadVertices.disable();
     }

@@ -135,6 +135,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     private MagnifierView magnifierView;
     private DebugDialog debugDialog;
     public int frameRatingWindowId = -1;
+    private boolean fpsHudEnabled = false;
+    private boolean frameRatingWindowExplicit = false;
+    private long lastFrameRatingUpdateMs = 0L;
     private Win32AppWorkarounds win32AppWorkarounds;
     private String screenEffectProfile;
 
@@ -142,8 +145,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     public void onCreate(Bundle savedInstanceState) {
         AppUtils.setActivityTheme(this);
         super.onCreate(savedInstanceState);
-        // Gal4Android：在启动 X 服务器和 Wine 之前把本进程线程绑到性能核心，之后的线程和 Wine 进程都会继承。
-        CPUAffinity.pinCurrentProcessToPerformanceCores();
         requestHighestSupportedRefreshRate();
         AppUtils.hideSystemUI(this);
         AppUtils.keepScreenOn(this);
@@ -172,6 +173,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         if (!isGenerateWineprefix()) {
             ContainerManager containerManager = new ContainerManager(this);
             container = containerManager.getContainerById(getIntent().getIntExtra("container_id", 0));
+            if (container == null) {
+                finish();
+                return;
+            }
             containerManager.activateContainer(container);
 
             boolean wineprefixNeedsUpdate = container.getExtra("wineprefixNeedsUpdate").equals("t");
@@ -243,7 +248,14 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         xServer.windowManager.addOnWindowModificationListener(new WindowManager.OnWindowModificationListener() {
             @Override
             public void onUpdateWindowContent(Window window) {
-                if (window.id == frameRatingWindowId) frameRating.update();
+                if (!fpsHudEnabled || frameRating == null) return;
+                if (window.id != frameRatingWindowId) {
+                    attachFrameRatingWindowIfEligible(window);
+                }
+                if (window.id == frameRatingWindowId) {
+                    lastFrameRatingUpdateMs = android.os.SystemClock.uptimeMillis();
+                    frameRating.update();
+                }
             }
 
             @Override
@@ -314,6 +326,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         super.onWindowFocusChanged(hasFocus);
 
         if (hasFocus) {
+            // ActivityManager applies top-app cpusets when gaining focus; trigger helper/GL threads to re-pin.
+            CPUAffinity.bumpAffinityEpoch();
             if (capturePointerOnExternalMouse) {
                 // Captured events are delivered to the focused view.
                 View captureView = inputControlsView.getVisibility() == View.VISIBLE ? inputControlsView : touchpadView;
@@ -332,6 +346,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     @Override
     public void onResume() {
         super.onResume();
+        CPUAffinity.bumpAffinityEpoch();
         if (environment != null) {
             xServerView.onResume();
             environment.onResume();
@@ -415,6 +430,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         }
         else if (item.getItemId() == R.id.menu_item_screen_effect) {
             (new ScreenEffectDialog(this)).show();
+            drawerLayout.closeDrawers();
+        }
+        else if (item.getItemId() == R.id.menu_item_toggle_fps) {
+            toggleFpsHud();
             drawerLayout.closeDrawers();
         }
         else if (item.getItemId() == R.id.menu_item_pip_mode) {
@@ -634,12 +653,15 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         inputControlsView.setVisibility(View.GONE);
         rootView.addView(inputControlsView);
 
-        if (container != null && container.getHUDMode() != FrameRating.Mode.DISABLED.ordinal()) {
-            frameRating = new FrameRating(this);
-            frameRating.setMode(FrameRating.Mode.values()[container.getHUDMode()]);
-            frameRating.setVisibility(View.GONE);
-            rootView.addView(frameRating);
+        int hudMode = container != null ? container.getHUDMode() : FrameRating.Mode.DISABLED.ordinal();
+        if (hudMode < 0 || hudMode >= FrameRating.Mode.values().length) {
+            hudMode = FrameRating.Mode.DISABLED.ordinal();
         }
+        fpsHudEnabled = hudMode != FrameRating.Mode.DISABLED.ordinal();
+        frameRating = new FrameRating(this);
+        frameRating.setMode(fpsHudEnabled ? FrameRating.Mode.values()[hudMode] : FrameRating.Mode.SIMPLE);
+        frameRating.setVisibility(View.GONE);
+        rootView.addView(frameRating);
 
         if (shortcut != null) {
             String controlsProfile = shortcut.getExtra("controlsProfile");
@@ -1117,8 +1139,59 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         SettingsFragment.resetPreferenceVersions(this);
     }
 
-    public void changeFrameRatingVisibility(Window window, boolean visible) {
+    private boolean isFallbackFrameRatingWindow(Window window) {
+        return window != null
+            && window != xServer.windowManager.rootWindow
+            && !window.isDesktopWindow()
+            && window.attributes.isMapped()
+            && window.getWidth() >= ScreenInfo.MIN_WIDTH
+            && window.getHeight() >= ScreenInfo.MIN_HEIGHT;
+    }
+
+    private void attachFrameRatingWindowIfEligible(Window window) {
+        if (!fpsHudEnabled || frameRating == null || window == null) return;
+        changeFrameRatingVisibility(window, true);
+        if (window.id == frameRatingWindowId) return;
+
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        boolean canReplaceStaleFallback = !frameRatingWindowExplicit && (nowMs - lastFrameRatingUpdateMs > 1000L);
+        if ((frameRatingWindowId == -1 || canReplaceStaleFallback) && isFallbackFrameRatingWindow(window)) {
+            frameRatingWindowId = window.id;
+            frameRatingWindowExplicit = false;
+            lastFrameRatingUpdateMs = nowMs;
+            frameRating.reset();
+        }
+    }
+
+    private void toggleFpsHud() {
         if (frameRating == null) return;
+        fpsHudEnabled = !fpsHudEnabled;
+        if (fpsHudEnabled) {
+            frameRating.setMode(FrameRating.Mode.SIMPLE);
+            frameRatingWindowId = -1;
+            frameRatingWindowExplicit = false;
+            lastFrameRatingUpdateMs = 0L;
+            if (container != null) {
+                container.setHUDMode((byte)FrameRating.Mode.SIMPLE.ordinal());
+                container.saveData();
+            }
+        }
+        else {
+            frameRatingWindowId = -1;
+            frameRatingWindowExplicit = false;
+            if (container != null) {
+                container.setHUDMode((byte)FrameRating.Mode.DISABLED.ordinal());
+                container.saveData();
+            }
+            runOnUiThread(() -> {
+                frameRating.removeCallbacks(frameRating);
+                frameRating.setVisibility(View.GONE);
+            });
+        }
+    }
+
+    public void changeFrameRatingVisibility(Window window, boolean visible) {
+        if (!fpsHudEnabled || frameRating == null || window == null) return;
         if (visible) {
             if (window.id == frameRatingWindowId) return;
             Window child = window.getChildAt(0);
@@ -1138,12 +1211,18 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                     frameRating.setGPUInfo(gpuInfo != null ? new String(gpuInfo.data.array()) : "N/A");
                 }
                 frameRatingWindowId = frameRatingWindow.id;
+                frameRatingWindowExplicit = true;
+                lastFrameRatingUpdateMs = android.os.SystemClock.uptimeMillis();
                 frameRating.reset();
             }
         }
         else if (window.id == frameRatingWindowId) {
             frameRatingWindowId = -1;
-            runOnUiThread(() -> frameRating.setVisibility(View.GONE));
+            frameRatingWindowExplicit = false;
+            runOnUiThread(() -> {
+                frameRating.removeCallbacks(frameRating);
+                frameRating.setVisibility(View.GONE);
+            });
         }
     }
 
